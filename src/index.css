@@ -1,0 +1,455 @@
+@import url('https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400..800&family=JetBrains+Mono:wght@300;400;500;600;700&display=swap');
+@import "tailwindcss";
+
+html,
+body,
+#root,
+.page-wrapper {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: clip;
+}
+
+@theme {
+  --font-sans: 'Hanken Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+/* Navy Theme Overrides */
+.theme-navy {
+  color-scheme: dark;
+}
+.theme-navy .bg-white {
+  background-color: #1e293b !important; /* slate-800 */
+}
+.theme-navy .text-slate-900,
+.theme-navy .text-slate-800 {
+  color: #f8fafc !important; /* slate-50 */
+}
+.theme-navy .text-slate-700,
+.theme-navy .text-slate-600 {
+  color: #cbd5e1 !important; /* slate-300 */
+}
+.theme-navy .text-slate-500 {
+  color: #94a3b8 !important; /* slate-400 */
+}
+.theme-navy .bg-slate-50,
+.theme-navy .bg-\[\#F8FAFC\] {
+  background-color: #0f172a !important; /* slate-900 */
+}
+.theme-navy .border-slate-200,
+.theme-navy .border-slate-100 {
+  border-color: #334155 !important; /* slate-700 */
+}
+.theme-navy .shadow-sm {
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.5) !important;
+}
+.theme-navy table th,
+.theme-navy thead tr {
+  background-color: #1e293b !important;
+  color: #94a3b8 !important;
+  border-bottom-color: #334155 !important;
+}
+.theme-navy table tr {
+  border-bottom-color: #334155 !important;
+}
+.theme-navy table tr:hover,
+.theme-navy table tr.hover\:bg-slate-50:hover {
+  background-color: #334155 !important; /* slate-700 */
+}
+.theme-navy input, 
+.theme-navy textarea, 
+.theme-navy select {
+  background-color: #0f172a !important;
+  border-color: #475569 !important;
+  color: #f1f5f9 !important;
+}
+.theme-navy input:focus, 
+.theme-navy textarea:focus, 
+.theme-navy select:focus {
+  border-color: #38bdf8 !important;
+}
+
+/* Print CSS Stylesheet - hides non-invoice components to allow flawless A4 PDF Generation */
+@media print {
+  @page {
+    size: A4 portrait !important;
+    margin: 0 !important; /* Remove margin to allow edge-to-edge background theme */
+  }
+
+  html,
+  body {
+    width: 210mm !important;
+    height: 297mm !important;
+    max-height: 297mm !important;
+    overflow: hidden !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-sizing: border-box !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #root,
+  .page-wrapper {
+    height: 297mm !important;
+    min-height: 297mm !important;
+    max-height: 297mm !important;
+    overflow: hidden !important;
+    display: block !important;
+    background: transparent !important;
+  }
+
+  aside,
+  header,
+  main,
+  footer,
+  nav {
+    display: none !important;
+  }
+
+  body {
+    width: 210mm !important;
+    height: 297mm !important;
+    max-height: 297mm !important;
+    overflow: hidden !important;
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    font-size: 10.5px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.print-gst-report {
+    padding-top: 15mm !important;
+    padding-bottom: 15mm !important;
+  }
+
+  body.print-gst-report::before {
+    content: "COMPANY GST SUMMARY REPORT";
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    text-align: center;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 4mm 0;
+    border-bottom: 1px solid #e2e8f0;
+    background-color: white;
+    z-index: 9999;
+    color: #0f172a;
+  }
+
+  body.print-gst-report::after {
+    content: "Official Business Record | System Generated Document";
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    text-align: center;
+    font-size: 9px;
+    padding: 4mm 0;
+    border-top: 1px solid #e2e8f0;
+    background-color: white;
+    z-index: 9999;
+    color: #64748b;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-container {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 210mm !important;
+    max-width: 210mm !important;
+    height: 297mm !important;
+    min-height: 297mm !important;
+    max-height: 297mm !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
+    break-after: avoid-page !important;
+    padding: 4mm 6mm !important; /* Extremely tight padding to fit everything on one A4 page */
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    /* Preserve the beautiful theme background in print */
+    background-color: #e6eff9 !important;
+    background-image: linear-gradient(135deg, #e4eff8 0%, #f6e8de 100%), linear-gradient(rgba(0,0,0,0.02) 1px, transparent 1px), linear-gradient(90deg, rgba(0,0,0,0.02) 1px, transparent 1px) !important;
+    background-size: cover, 30px 30px, 30px 30px !important;
+    background-repeat: no-repeat, repeat, repeat !important;
+  }
+
+  .print-container.print-plain-white {
+    background-color: #ffffff !important;
+    background-image: none !important;
+  }
+
+  /* Extreme compression for padding and spacing */
+  .print-container .p-8 {
+    padding: 2.5mm 4mm !important; /* Map all p-8 to very compact padding */
+  }
+
+  .print-container .pt-6 {
+    padding-top: 1.5mm !important;
+  }
+
+  .print-container .pb-5 {
+    padding-bottom: 1.5mm !important;
+  }
+
+  .print-container .min-h-\[140px\] {
+    min-height: auto !important;
+    height: auto !important;
+  }
+
+  .print-container .p-6, 
+  .print-container .md\:p-11,
+  .print-container .p-5,
+  .print-container .p-4 {
+    padding: 2mm 3mm !important;
+  }
+  
+  .print-container .mb-8 {
+    margin-bottom: 2mm !important;
+  }
+  
+  .print-container .pb-6 {
+    padding-bottom: 1.5mm !important;
+  }
+  
+  .print-container .mb-6 {
+    margin-bottom: 2mm !important;
+  }
+
+  .print-container .mb-4 {
+    margin-bottom: 1mm !important;
+  }
+
+  .print-container .mb-2 {
+    margin-bottom: 0.8mm !important;
+  }
+
+  .print-container .mt-1 {
+    margin-top: 0.5mm !important;
+  }
+
+  .print-container .mt-2 {
+    margin-top: 0.8mm !important;
+  }
+
+  .print-container .space-y-0\.5 > * + * {
+    margin-top: 0.2mm !important;
+  }
+
+  .print-container .space-y-1\.5 > * + * {
+    margin-top: 0.4mm !important;
+  }
+  
+  .print-container .gap-5 {
+    gap: 2mm !important;
+  }
+
+  .print-container .gap-4 {
+    gap: 1.5mm !important;
+  }
+
+  .print-container .mt-8 {
+    margin-top: 2.5mm !important;
+  }
+
+  .print-container .pt-4 {
+    padding-top: 1.5mm !important;
+  }
+
+  .print-container .pt-3 {
+    padding-top: 1mm !important;
+  }
+
+  .print-container .pt-5 {
+    padding-top: 1.5mm !important;
+  }
+  
+  .print-container .h-16 {
+    height: 9mm !important; /* Smaller logo in print */
+  }
+
+  .print-container .h-14 {
+    height: 8mm !important; /* Header logo in print */
+  }
+
+  /* Table styling */
+  .print-container table th {
+    padding: 1mm 1.2mm !important;
+    font-size: 7.5px !important;
+    background-color: rgba(241, 245, 249, 0.5) !important;
+  }
+
+  .print-container table td {
+    padding: 1mm 1.2mm !important;
+    font-size: 7.5px !important;
+  }
+
+  .print-container table td div {
+    max-width: 220px !important;
+    word-break: break-word !important;
+  }
+
+  .print-container table td div.text-\[12px\],
+  .print-container table td .text-slate-900 {
+    font-size: 7.5px !important;
+  }
+
+  /* QR code canvas size */
+  .print-container canvas {
+    width: 14mm !important;
+    height: 14mm !important;
+  }
+
+  .print-container .w-\[105px\], 
+  .print-container .h-\[105px\] {
+    width: 14mm !important;
+    height: 14mm !important;
+  }
+
+  .print-container .h-12 {
+    height: 5mm !important; /* Signature area */
+  }
+
+  .print-container .h-10 {
+    height: 5mm !important;
+  }
+
+  .print-container .h-8 {
+    height: 4mm !important;
+  }
+
+  .print-container .w-\[200px\] {
+    width: 32mm !important;
+  }
+
+  .print-container .w-\[170px\] {
+    width: 25mm !important;
+  }
+
+  /* Dynamic font scaling to guarantee single page */
+  .print-container .text-\[26px\] {
+    font-size: 15px !important; /* Smaller TAX INVOICE title */
+  }
+
+  .print-container .text-\[17px\] {
+    font-size: 11px !important; /* Smaller Business Name */
+  }
+
+  .print-container .text-\[13px\] {
+    font-size: 8.5px !important;
+  }
+
+  .print-container .text-3xl {
+    font-size: 14px !important;
+  }
+
+  .print-container .text-\[14px\] {
+    font-size: 9.5px !important;
+  }
+
+  .print-container .text-\[12px\] {
+    font-size: 8px !important; /* Compact main text */
+  }
+
+  .print-container .text-\[11\.5px\] {
+    font-size: 8px !important;
+  }
+
+  .print-container .text-\[11px\] {
+    font-size: 8px !important;
+  }
+
+  .print-container .text-\[9px\] {
+    font-size: 7px !important;
+  }
+
+  .print-container .pb-1 {
+    padding-bottom: 0.6mm !important;
+  }
+
+  .print-container .mb-3 {
+    margin-bottom: 1mm !important;
+  }
+
+  .print-container .space-y-1 .flex {
+    line-height: 1.05 !important;
+  }
+
+  /* Force page breakdown configurations */
+  .page-break {
+    page-break-before: always;
+  }
+}
+
+/* Smooth UI scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(156, 163, 175, 0.3);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(156, 163, 175, 0.5);
+}
+
+/* Template: Minimal */
+.template-minimal {
+  font-family: var(--font-sans) !important;
+}
+.template-minimal .border-slate-200 {
+  border-color: transparent !important;
+}
+.template-minimal table th {
+  background-color: transparent !important;
+  border-bottom: 2px solid #e2e8f0 !important;
+}
+.template-minimal table td, .template-minimal table th {
+  border-right: none !important;
+  border-left: none !important;
+}
+
+/* Template: Modern */
+.template-modern {
+  font-family: var(--font-sans) !important;
+}
+.template-modern > div:first-child {
+  background-color: #0f172a !important; /* slate-900 */
+}
+.template-modern > div:first-child h2 {
+  color: #ffffff !important;
+}
+.template-modern > div:first-child div {
+  color: #f1f5f9 !important;
+}
+.template-modern table th {
+  background-color: #1e293b !important;
+  color: #ffffff !important;
+  border: none !important;
+}
+.template-modern .border-b\.border-slate-200 {
+  border-color: #cbd5e1 !important;
+}

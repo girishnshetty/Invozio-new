@@ -1,0 +1,8 @@
+{
+  "name": "Designing Space Invoice & GST Manager",
+  "description": "Professional tax invoicing, client management, and reporting dashboard for Designing Space.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

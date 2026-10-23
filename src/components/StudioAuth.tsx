@@ -1,0 +1,25 @@
+import React, { useState } from 'react';
+import { ArrowLeft, ArrowRight, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { Brand } from './StudioUI';
+import { PlanSelection, planQuote, formatPlanPrice } from '../../shared/pricing';
+import { api, post } from '../utils/saasStore';
+export function StudioAuth({ mode, onMode, onDone, resetToken = '', planSelection }: { mode: string; onMode: (mode: string) => void; onDone: () => Promise<void>; resetToken?: string; planSelection?: PlanSelection }) {
+  const [form, setForm] = useState({ name: '', businessName: '', email: '', password: '', mobile: '' });
+  const [visible, setVisible] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [message, setMessage] = useState('');
+  const signup = mode === 'signup'; const reset = mode === 'reset'; const forgot = mode === 'forgot';
+  const selectedPlan = planSelection ? planQuote(planSelection.planId, planSelection.cycle) : null;
+  const field = (key: keyof typeof form) => ({ value: form[key], onChange: (e: any) => setForm({ ...form, [key]: e.target.value }) });
+  async function submit(e: React.FormEvent) { e.preventDefault(); setError(''); setMessage(''); setBusy(true); try {
+    if (forgot) { const result = await post('/auth/reset-request', { email: form.email }); setMessage(result.message); }
+    else if (reset) { await post('/auth/reset', { token: resetToken, password: form.password }); setMessage('Password updated. You can now sign in.'); }
+    else { await post(`/auth/${signup ? 'signup' : 'login'}`, form); await onDone(); }
+  } catch (error: any) { setError(error.message); } finally { setBusy(false); } }
+  return <div className="auth-page"><div className="auth-art"><Brand /><div><span className="eyebrow">YOUR BUSINESS, IN BALANCE</span><h1>Less admin.<br />More possibility.</h1><p>A calmer way to invoice, collect payments, and see how your business is doing.</p><div className="auth-proof"><ShieldCheck size={20} /><span>Secure server sessions.<br />Your workspace stays yours.</span></div></div><span className="muted">Built for the way growing businesses work.</span></div><div className="auth-content"><button className="text-button" onClick={() => onMode('landing')}><ArrowLeft size={16} />Back to home</button><div className="auth-card"><Brand /><span className="eyebrow">LET’S GET TO WORK</span><h1>{signup ? 'Make room for growth.' : forgot ? 'Forgot your password?' : reset ? 'Choose a new password.' : 'Welcome back.'}</h1><p className="muted">{signup ? 'Create your workspace. No payment details required.' : forgot ? 'We’ll send a reset link when email delivery is connected.' : 'Everything you need, right where you left it.'}</p>{signup && selectedPlan && <aside className="signup-plan-summary" aria-label="Selected plan preview"><div><strong>{selectedPlan.name}</strong><span>{formatPlanPrice(selectedPlan.monthlyEquivalent)} / month</span></div><p>{selectedPlan.cycle === 'annual' ? `${formatPlanPrice(selectedPlan.billingTotal)} billed yearly` : `${formatPlanPrice(selectedPlan.billingTotal)} billed monthly`} at launch · before applicable GST.<br />Preview access is free. No subscription or charge starts today.</p><button className="text-button" onClick={() => onMode('pricing')}>Change plan or billing period</button></aside>}<form onSubmit={submit}>
+    {signup && <><label>Your name<input required autoComplete="name" {...field('name')} placeholder="Alex Morgan" /></label><label>Business name<input required autoComplete="organization" {...field('businessName')} placeholder="Your business" /></label></>}
+    {!reset && <label>Email address<input type="email" autoComplete="email" required {...field('email')} placeholder="you@business.com" /></label>}
+    {!forgot && <label>Password<div className="password-field"><input required type={visible ? 'text' : 'password'} minLength={signup || reset ? 8 : 1} maxLength={200} autoComplete={signup || reset ? 'new-password' : 'current-password'} {...field('password')} placeholder={signup ? 'At least 8 characters' : 'Your password'} /><button type="button" aria-label={visible ? 'Hide password' : 'Show password'} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>}
+    {mode === 'login' && <button type="button" className="text-button" onClick={() => onMode('forgot')}>Forgot password?</button>}
+    {error && <p className="notice error" role="alert">{error}</p>}{message && <p className="notice" role="status">{message}</p>}
+    <button className="btn primary full" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create workspace' : forgot ? 'Send reset link' : reset ? 'Update password' : 'Sign in'}<ArrowRight size={16} /></button>
+  </form><p className="auth-switch">{signup ? 'Already have an account?' : 'New to Invozio?'} <button className="text-button" onClick={() => onMode(signup ? 'login' : 'signup')}>{signup ? 'Sign in' : 'Create an account'}</button></p></div></div></div>;
+}

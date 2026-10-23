@@ -1,0 +1,181 @@
+{
+  "entities": {
+    "organisation": {
+      "title": "Organisation",
+      "description": "Organisation settings and bank details",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "tagline": { "type": "string" },
+        "contactPerson": { "type": "string" },
+        "logoUrl": { "type": "string" },
+        "gstin": { "type": "string" },
+        "pan": { "type": "string" },
+        "address": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "accountName": { "type": "string" },
+        "accountNumber": { "type": "string" },
+        "ifsc": { "type": "string" },
+        "accountType": { "type": "string" },
+        "bankName": { "type": "string" },
+        "upiId": { "type": "string" },
+        "invoicePrefix": { "type": "string" },
+        "receiptPrefix": { "type": "string" },
+        "purchaseOrderPrefix": { "type": "string" },
+        "financialYear": { "type": "string" },
+        "termsAndConditions": { "type": "string" },
+        "signatureUrl": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "plan": { "type": "string", "enum": ["basic", "advanced", "enterprise"] },
+        "theme": { "type": "string" },
+        "compactMode": { "type": "boolean" }
+      },
+      "required": ["id", "name"]
+    },
+    "user": {
+      "title": "User",
+      "description": "User account details and role details",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "mobile": { "type": "string" },
+        "password": { "type": "string" },
+        "role": { "type": "string", "enum": ["super_admin", "org_admin", "manager", "staff", "viewer"] },
+        "isActive": { "type": "boolean" },
+        "assignedOrgId": { "type": "string" }
+      },
+      "required": ["id", "name", "email", "role", "isActive"]
+    },
+    "customer": {
+      "title": "Customer",
+      "description": "Customer contact and billing details",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerName": { "type": "string" },
+        "address": { "type": "string" },
+        "gstin": { "type": "string" },
+        "pan": { "type": "string" },
+        "contactPerson": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" }
+      },
+      "required": ["id", "customerName"]
+    },
+    "product": {
+      "title": "Product",
+      "description": "Product or service item details",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "productName": { "type": "string" },
+        "hsnSac": { "type": "string" },
+        "gstRate": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "defaultRate": { "type": "number" }
+      },
+      "required": ["id", "productName", "gstRate", "defaultRate"]
+    },
+    "invoice": {
+      "title": "Invoice",
+      "description": "GST sales/purchase invoice or receipt details",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "invoiceNo": { "type": "string" },
+        "poNumber": { "type": "string" },
+        "invoiceDate": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "customerId": { "type": "string" },
+        "countryOfSupply": { "type": "string" },
+        "placeOfSupply": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "subtotal": { "type": "number" },
+        "cgstTotal": { "type": "number" },
+        "sgstTotal": { "type": "number" },
+        "igstTotal": { "type": "number" },
+        "roundOff": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "status": { "type": "string", "enum": ["Paid", "Pending", "Partially Paid", "Cancelled"] },
+        "paymentDate": { "type": "string" },
+        "paymentMode": { "type": "string" },
+        "transactionRef": { "type": "string" },
+        "reminderSentDate": { "type": "string" },
+        "type": { "type": "string", "enum": ["invoice", "receipt", "purchase_order", "proforma"] },
+        "notes": { "type": "string" },
+        "attachmentUrl": { "type": "string" }
+      },
+      "required": ["id", "invoiceNo", "invoiceDate", "customerId", "grandTotal", "status"]
+    },
+    "expense": {
+      "title": "Expense",
+      "description": "Logged operational expense detail",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "date": { "type": "string" },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "description": { "type": "string" },
+        "paymentMode": { "type": "string" },
+        "referenceNo": { "type": "string" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["id", "date", "category", "amount"]
+    },
+    "audit_log": {
+      "title": "AuditLog",
+      "description": "Audit trail log record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userName": { "type": "string" },
+        "organisationName": { "type": "string" },
+        "assignedOrgId": { "type": "string" },
+        "action": { "type": "string" },
+        "dateTime": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "actionType": { "type": "string" },
+        "moduleName": { "type": "string" },
+        "oldValue": { "type": "string" },
+        "newValue": { "type": "string" }
+      },
+      "required": ["id", "userName", "organisationName", "action", "dateTime"]
+    }
+  },
+  "firestore": {
+    "/organisations/{id}": {
+      "schema": "organisation",
+      "description": "Organisations details and bank configurations"
+    },
+    "/users/{id}": {
+      "schema": "user",
+      "description": "SaaS and Organization users"
+    },
+    "/customers/{id}": {
+      "schema": "customer",
+      "description": "Global customers list"
+    },
+    "/products/{id}": {
+      "schema": "product",
+      "description": "Products and services master list"
+    },
+    "/invoices/{id}": {
+      "schema": "invoice",
+      "description": "All created sales and purchase invoices"
+    },
+    "/expenses/{id}": {
+      "schema": "expense",
+      "description": "Expense records"
+    },
+    "/audit_logs/{id}": {
+      "schema": "audit_log",
+      "description": "Audit trails for operations"
+    }
+  }
+}
