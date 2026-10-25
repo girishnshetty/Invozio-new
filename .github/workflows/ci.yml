@@ -1,0 +1,47 @@
+name: Application checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:production
+      - run: npm audit --audit-level=high
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate deployment configuration
+        run: |
+          cp deploy/production.env.example .env.production
+          docker compose --env-file .env.production config --quiet
+          docker run --rm -e INVOZIO_DOMAIN=app.example.test -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - run: docker build -t invozio-ci .
+      - name: Check container readiness, private assets and graceful shutdown
+        run: |
+          docker run -d --name invozio-ci --init --read-only --tmpfs /tmp -p 127.0.0.1:3000:3000 -e APP_URL=https://app.example.test -e INVOZIO_TRUST_PROXY=uniquelocal -e INVOZIO_RECOVERY_INTERVAL_HOURS=0 invozio-ci
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:3000/api/ready; then break; fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:3000/api/ready
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: app.example.test' http://127.0.0.1:3000/server.cjs)" = 403
+          docker stop --time 45 invozio-ci
+          test "$(docker inspect --format '{{.State.ExitCode}}' invozio-ci)" = 0
+      - name: Container logs and cleanup
+        if: always()
+        run: |
+          docker logs invozio-ci || true
+          docker rm -f invozio-ci || true

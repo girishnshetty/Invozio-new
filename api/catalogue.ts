@@ -1,6 +1,8 @@
 import express from 'express';
 import { cash } from '../shared/commerce';
 import { ExpansionContext, apiRoute, textValue as clean } from './warehouses';
+import { subscriptionState } from '../shared/subscriptions';
+import { enforceBilling } from './subscriptions';
 type Row = Record<string, any>;
 export function publicCommerceRouter({ db, id, now, persist, fail }: ExpansionContext) {
   const router = express.Router(), limits = new Map<string, { count: number; until: number }>();
@@ -11,6 +13,8 @@ export function publicCommerceRouter({ db, id, now, persist, fail }: ExpansionCo
   }));
   router.post('/catalogue/:slug/orders', apiRoute((req, res) => {
     const store = storeOf(req.params.slug), key = clean(req.body.requestKey, 100);
+    const access=subscriptionState(db,store.orgId,now(),enforceBilling());
+    if(!access.canWrite||!access.businessFeatures)fail(409,'This catalogue is temporarily not accepting new requests. Please contact the seller.');
     if (!/^[\w-]{8,100}$/.test(key)) fail(400, 'A valid order request key is required.');
     const old = db.store_orders.find(o => o.orgId === store.orgId && o.requestKey === key);
     if (old) return res.json({ number: old.number, total: old.total, status: old.status });

@@ -1,0 +1,40 @@
+{
+    admin off
+    grace_period 35s
+    log default {
+        output stdout
+        format filter {
+            wrap json
+            fields {
+                request>uri delete
+                request>headers delete
+                request>remote_ip delete
+                request>remote_port delete
+                request>client_ip delete
+            }
+        }
+    }
+    servers {
+        timeouts {
+            read_header 15s
+            read_body 30s
+            idle 2m
+        }
+    }
+}
+
+{$INVOZIO_DOMAIN} {
+    request_body {
+        max_size 16MB
+    }
+    reverse_proxy app:3000 {
+        # Replace incoming forwarding headers at the trusted network boundary.
+        header_up Host {host}
+        header_up X-Forwarded-Host {host}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+        health_uri /api/ready
+        health_interval 15s
+        health_timeout 5s
+    }
+}

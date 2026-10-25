@@ -1,3 +1,4 @@
+import { invoiceTemplates, effectivePrintFormat } from '../shared/invoiceTemplates';
 import express from 'express';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash, createHmac } from 'node:crypto';
 import path from 'node:path';
@@ -11,6 +12,21 @@ import { warehouseRouter } from './warehouses';
 import { retailRouter, syncLoyalty } from './retail';
 import { publicCommerceRouter } from './catalogue';
 import { warehouseSnapshot } from '../shared/warehouse';
+import { gstCollections, migrateGSTCollections, gstRecordLocked, validGSTIN, gstRegistration } from '../shared/gst';
+import { gstRouter, supplyTypes } from './gst/router';
+import { billingCollections, initializeBilling, startTrial, subscriptionQuote, subscriptionState } from '../shared/subscriptions';
+import { enforceBilling, subscriptionService } from './subscriptions';
+import { integrationRouter } from './integrations';
+import { createRecoveryBundle, recoveryBundles, verifyRecoveryBundle } from './recovery';
+import { isOperator,assertOperatorAccounts } from './productionConfig';
+import { runtimeError, logEvent } from './productionHttp';
+import { isDraining } from './lifecycle';
+import Decimal from 'decimal.js';
+import { premiumService } from './premium';
+import {enterpriseService} from './enterprise';
+import {enterpriseAuth} from './enterpriseAuth';
+import {enterpriseCollections,branchOf,branchAccess,restrictedBranches,visibleBranch,selectedBranch,needsAutomationApproval} from '../shared/enterprise';
+import { premiumCollections,openPeriod,approvalPolicy,approvalStep,decimalMoney,validDate } from '../shared/premium';
 dotenv.config({ path: '.env.local', quiet: true });
 dotenv.config({ quiet: true });
 
@@ -20,10 +36,20 @@ const tables = ['organisations', 'users', 'customers', 'products', 'invoices', '
 const dataDir = process.env.INVOZIO_DATA_DIR || path.resolve('.data');
 export const workspaceStorage = new WorkspaceStorage(dataDir, process.env.INVOZIO_STORAGE);
 const db: Database = workspaceStorage.load();
+tables.push('integration_checks',...premiumCollections,...enterpriseCollections);
 for (const table of tables) db[table] ||= [];
+const gstMigrationNeeded = migrateGSTCollections(db, new Date().toISOString());
+const billingMigrationNeeded = initializeBilling(db, new Date().toISOString());
+tables.push(...gstCollections);
+tables.push(...billingCollections);
+if (gstMigrationNeeded || billingMigrationNeeded) {
+  if (workspaceStorage.mode === 'sqlite') workspaceStorage.backup(true);
+  workspaceStorage.save(db);
+}
+export const validateWorkspaceOperators=(ids:string[])=>{assertOperatorAccounts(db,ids);for(const user of db.users.filter(u=>u.mfaEnabled))premium.vault.open(user.mfaSecret);for(const endpoint of db.api_endpoints.filter(e=>!e.revokedAt))premium.vault.open(endpoint.secret);};
 let failedWrites = 0;
 const persist = () => {
-  try { syncLoyalty(db, id, now); workspaceStorage.save(db); }
+  try { syncLoyalty(db, id, now); if(typeof enterprise!=='undefined')enterprise.syncLedger(); if(typeof premium!=='undefined')premium.captureChanges(); workspaceStorage.save(db); }
   catch (error) { failedWrites++; const saved = workspaceStorage.load(); for (const table of tables) db[table] = saved[table] || []; throw error; }
 };
 const id = () => randomUUID();
@@ -32,16 +58,16 @@ const businessDate = (date = new Date()) => date.toLocaleDateString('en-CA', { t
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const passwordHash = (password: string) => { const salt = randomBytes(16).toString('hex'); return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`; };
 const passwordMatches = (password: string, encoded: string) => { try { const [salt, digest] = encoded.split(':'); return timingSafeEqual(scryptSync(password, salt, 64), Buffer.from(digest, 'hex')); } catch { return false; } };
-const publicUser = (user: Row) => { const { passwordHash: _, password: __, ...safe } = user; return safe; };
+const publicUser = (user: Row) => ({...Object.fromEntries(Object.entries(user).filter(([key])=>!['passwordHash','password'].includes(key)&&(!key.startsWith('mfa')||key==='mfaEnabled'))),branchRestricted:restrictedBranches(db,user),...(user.currentBranchId?{currentBranchId:user.currentBranchId}:{})});
 const safeOrg = (org: Row) => { const { ...safe } = org; return safe; };
 const safeText = (value: any, max = 500) => String(value || '').trim().slice(0, max);
 const fail = (status: number, message: string): never => { throw Object.assign(new Error(message), { status }); };
 const admin = (user: Row) => ['org_admin', 'super_admin'].includes(user.role);
-const editor = (user: Row) => user.role !== 'viewer';
+const editor = (user: Row) => !['viewer','accountant'].includes(user.role);
 const manager = (user: Row) => ['org_admin', 'super_admin', 'manager'].includes(user.role);
 const orgOf = (user: Row) => db.organisations.find(o => o.id === user.assignedOrgId);
 const own = (row: Row, user: Row) => row.orgId === user.assignedOrgId;
-const invoiceOf = (invoiceId: string, user: Row) => { const invoice = db.invoices.find(i => i.id === invoiceId && own(i, user) && (user.role !== 'staff' || i.createdBy === user.name)); if (!invoice) fail(404, 'Invoice not found.'); return invoice; };
+const invoiceOf = (invoiceId: string, user: Row) => { const invoice = db.invoices.find(i => i.id === invoiceId && visibleBranch(db,user,i) && (user.role !== 'staff' || i.createdBy === user.name)); if (!invoice) fail(404, 'Invoice not found.'); return invoice; };
 const balance = invoiceDue;
 if (seedHistoricalReceipts(db, id, now)) persist();
 function paymentConfig(orgId: string): Row | null {
@@ -54,11 +80,12 @@ function paymentConfig(orgId: string): Row | null {
 const event = (invoice: Row, type: string, detail: string, actor = 'System') => db.events.unshift({ id: id(), orgId: invoice.orgId, invoiceId: invoice.id, type, detail, actor, createdAt: now() });
 const audit = (user: Row, detail: string) => db.audit_logs.unshift({ id: id(), orgId: user.assignedOrgId, userName: user.name, organisationName: orgOf(user)?.name || '', action: detail, dateTime: now() });
 const cookie = (req: any) => (req.headers.cookie || '').split(';').map((v: string) => v.trim()).find((v: string) => v.startsWith('invozio_session='))?.slice(16);
-const sessionUser = (req: any) => { const token = cookie(req); const session = token && db.sessions.find(s => s.tokenHash === hash(token) && s.expiresAt > now()); const user = session && db.users.find(u => u.id === session.userId && u.isActive); return user && orgOf(user)?.isActive ? user : null; };
-const openSession = (res: any, user: Row) => {
+const sessionUser = (req: any) => { const token=cookie(req),session=token&&db.sessions.find(s=>s.tokenHash===hash(token)&&s.expiresAt>now()),user=session&&db.users.find(u=>u.id===session.userId&&u.isActive);if(!user||!orgOf(user)?.isActive||user.mfaEnabled&&!session.mfaVerified)return null;const membership=db.branch_memberships.find(m=>m.orgId===user.assignedOrgId&&m.userId===user.id);let bid=session.branchId||(!restrictedBranches(db,user)?'*':membership?.branchIds[0]||'__none__');if(bid!=='*'&&!branchAccess(db,user,bid)||bid==='*'&&restrictedBranches(db,user))bid=membership?.branchIds[0]||'__none__';return new Proxy(user,{get(target,key){return key==='currentBranchId'?bid:target[key as string];},set(target,key,value){if(key==='currentBranchId')return false;target[key as string]=value;return true;}}); };
+const openSession = (res: any, user: Row,authInfo:Row={}) => {
   const token = randomBytes(32).toString('hex');
   db.sessions = db.sessions.filter(s => s.expiresAt > now());
-  db.sessions.push({ tokenHash: hash(token), userId: user.id, expiresAt: new Date(Date.now() + 12 * 3600_000).toISOString() });
+  const previous=db.sessions.filter(s=>s.userId===user.id);if(previous.length>=20){const keep=new Set(previous.slice(-19));db.sessions=db.sessions.filter(s=>s.userId!==user.id||keep.has(s));}
+  db.sessions.push({ ...authInfo,tokenHash: hash(token), userId: user.id, mfaVerified:!!user.mfaEnabled, createdAt:now(), expiresAt: new Date(Date.now() + 12 * 3600_000).toISOString() });
   res.cookie('invozio_session', token, { httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 12 * 3600_000 }); persist();
 };
 const defaults = (name: string, email: string) => ({ id: id(), name, email, gstin: '', pan: '', address: '', phone: '', accountName: '', accountNumber: '', ifsc: '', accountType: 'Current', bankName: '', upiId: '', invoicePrefix: 'INV', receiptPrefix: 'REC', purchaseOrderPrefix: 'PUR', financialYear: fiscalYear(), isActive: true, plan: 'advanced', brandColor: '#635bff', invoiceTemplate: 'modern', reminders: { enabled: false, days: [1, 3, 7], subject: 'Payment reminder: {invoice}', body: 'Hi {customer}, your invoice {invoice} has an outstanding balance of {balance}. Please review your invoice here: {link}' } });
@@ -74,6 +101,7 @@ function demoWorkspace() {
   Object.assign(org, { address: 'Demo workspace · Bengaluru', accountName: 'Acme Design Studio', plan: 'enterprise', demo: true });
   const user = { id: id(), name: 'Alex Morgan', email: org.email, mobile: '', role: 'org_admin', assignedOrgId: org.id, isActive: true, demo: true };
   db.organisations.push(org); db.users.push(user);
+  initializeBilling(db, now());
   const customer = { id: id(), orgId: org.id, customerName: 'Northstar Creative', contactPerson: 'Jamie', email: 'jamie@example.test', phone: '9000000000', address: 'Sample customer address', gstin: '', pan: '' };
   db.customers.push(customer, { ...customer, id: id(), customerName: 'Orbit Labs', email: 'billing@example.test' });
   db.products.push({ id: id(), orgId: org.id, productName: 'Design consultation', hsnSac: '9983', gstRate: 18, defaultRate: 10000, unitCost: 3000 });
@@ -94,7 +122,26 @@ function demoWorkspace() {
 }
 
 export const workspaceRouter = express.Router();
+const billing = subscriptionService({ db, id, now, persist, fail, manager, audit, nextNumber, event });
 const route = (fn: (req: any, res: any) => any) => (req: any, res: any, next: any) => Promise.resolve().then(() => fn(req, res)).catch(next);
+// The service is initialized before requests. A var avoids the startup receipt-migration TDZ.
+var premium = premiumService({db,id,now,persist,fail,manager,audit,invoiceOf,event,dataDir,passwordMatches,cookie,createDraft:createPremiumDraft,paymentLink});
+var enterprise=enterpriseService({db,id,now,persist,fail,manager,audit,invoiceOf,event,cookie,isOperator,createDraft:createPremiumDraft});
+var identity=enterpriseAuth({db,id,now,persist,fail,audit,passwordMatches,passwordHash,cookie,openSession,publicUser,verifyFactor:premium.verifyFactor,vault:premium.vault,isOperator});
+function createPremiumDraft(input:Row,user:Row):Row {
+  const customer=db.customers.find(c=>c.id===input.customerId&&own(c,user));if(!customer)fail(400,'Choose a customer in this workspace.');
+  let bid:string;try{bid=selectedBranch(db,user,input.branchId);}catch(e:any){fail(403,e.message);}
+  const date=businessDate(),due=input.dueDate||date;if(!validDate(due))fail(400,'Choose a valid due date.');openPeriod(db,user.assignedOrgId,date,fail);
+  if(!Array.isArray(input.items)||!input.items.length||input.items.length>100)fail(400,'Provide one to 100 invoice lines.');
+  const issuer=orgOf(user)!,interstate=!!(issuer.gstin&&customer.gstin&&issuer.gstin.slice(0,2)!==customer.gstin.slice(0,2));
+  const items=input.items.map((line:Row)=>{const product=line.productId&&db.products.find(p=>p.id===line.productId&&own(p,user));if(line.productId&&!product)fail(400,'Product not found in this workspace.');const name=safeText(product?.productName||line.productName),hsn=safeText(product?.hsnSac||line.hsnSac,8),quantity=Number(line.quantity),rate=Number(line.rate??product?.defaultRate),gstRate=Number(product?.gstRate??line.gstRate??0);if(!name||!Number.isFinite(quantity)||quantity<=0||quantity>1e8||!Number.isFinite(rate)||rate<0||rate>1e10||![0,5,12,18,28].includes(gstRate)||gstRate>0&&!/^\d{4,8}$/.test(hsn))fail(400,'Provide valid product names, positive quantities, pretax rates and HSN/SAC codes.');const amount=decimalMoney(new Decimal(quantity).mul(rate)),tax=decimalMoney(new Decimal(amount).mul(gstRate).div(100)),cgst=interstate?0:decimalMoney(new Decimal(tax).div(2));return {id:id(),...(product?{productId:product.id}:{}),productName:name,hsnSac:hsn,quantity,rate,gstRate,amount,cgst,sgst:interstate?0:decimalMoney(tax-cgst),igst:interstate?tax:0,total:decimalMoney(amount+tax),unitCost:product?.unitCost||0};});
+  const sum=(key:string)=>decimalMoney(items.reduce((s:number,i:Row)=>s+i[key],0));
+  const branchPrefix=bid==='main'?issuer.invoicePrefix:(issuer.invoicePrefix||'INV')+'/'+db.branches.find(b=>b.id===bid)?.code;
+  const row:Row={id:id(),orgId:user.assignedOrgId,branchId:bid,customerId:customer.id,customerDetails:{...customer},invoiceNo:nextNumber(issuer,branchPrefix),invoiceDate:date,dueDate:due,items,subtotal:sum('amount'),cgstTotal:sum('cgst'),sgstTotal:sum('sgst'),igstTotal:sum('igst'),grandTotal:sum('total'),roundOff:0,status:'Pending',amountPaid:0,type:'invoice',workflow:'draft',countryOfSupply:'India',placeOfSupply:interstate?`Supply (${customer.gstin.slice(0,2)})`:`Supply (${issuer.gstin?.slice(0,2)||'29'})`,notes:safeText(input.notes,2000),createdAt:now(),createdBy:user.name,createdById:user.id};
+  if(input.projectId){const p=db.projects.find(p=>p.id===input.projectId&&own(p,user)&&p.customerId===customer.id);if(!p)fail(400,'Choose a valid project for this customer.');row.projectId=p.id;}if(input.milestoneId)row.milestoneId=input.milestoneId;
+  if(bid!=='main'){const wid=db.branches.find(b=>b.id===bid)?.warehouseId;row.items=row.items.map((i:Row)=>({...i,warehouseId:wid}));}
+  assertCommerceInvoice(db,row,undefined,fail);return row;
+}
 const failures = new Map<string, { count: number; until: number }>();
 workspaceRouter.use((req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -129,16 +176,23 @@ workspaceRouter.post('/webhooks/razorpay', express.raw({ type: 'application/json
   }
   db.webhooks.push({ id: eventId, createdAt: now() }); persist(); res.json({ received: true });
 }));
+workspaceRouter.post('/webhooks/subscriptions/razorpay', express.raw({ type: 'application/json', limit: '1mb' }), billing.webhook);
 workspaceRouter.use(express.json({ limit: '15mb' }));
+workspaceRouter.use(identity.publicRouter);
+workspaceRouter.use('/scim/v2',identity.scimRouter);
 workspaceRouter.get('/health', (req, res) => res.json({ status: 'ok', service: 'Invozio', timestamp: now() }));
 workspaceRouter.get('/session', route((req, res) => { const user = sessionUser(req); res.json({ user: user ? publicUser(user) : null, demoAvailable: process.env.NODE_ENV !== 'production' && process.env.INVOZIO_DEMO !== 'false' }); }));
 workspaceRouter.post('/auth/demo', route((req, res) => { if (process.env.NODE_ENV === 'production' || process.env.INVOZIO_DEMO === 'false') fail(404, 'Demo is unavailable.'); const user = demoWorkspace(); openSession(res, user); res.json({ user: publicUser(user) }); }));
 workspaceRouter.post('/auth/login', route((req, res) => {
   const key = req.ip || 'local'; const limit = failures.get(key); if (limit && limit.until > Date.now() && limit.count >= 8) fail(429, 'Too many sign-in attempts. Try again in 15 minutes.');
   const email = safeText(req.body.email).toLowerCase();
+  if(String(req.body.password||'').length>200)fail(400,'Password exceeds the supported length.');
   const user = db.users.find(u => !u.demo && (u.email === email || u.mobile === email));
-  if (!user || !passwordMatches(String(req.body.password || ''), user.passwordHash || '') || !user.isActive || !orgOf(user)?.isActive) {
-    failures.set(key, { count: limit && limit.until > Date.now() ? limit.count + 1 : 1, until: Date.now() + 900_000 }); fail(401, 'Email or password is incorrect, or this account is inactive.');
+  const verified=passwordMatches(String(req.body.password||''),user?.passwordHash||('00112233445566778899aabbccddeeff:'+ '00'.repeat(64)))&&!user?.ssoOnly;
+  const factorVerified=!!(user&&verified&&user.isActive&&orgOf(user)?.isActive&&(!user.mfaEnabled||premium.verifyFactor(user,safeText(req.body.code,50))));
+  if (!factorVerified) {
+    if(failures.size>=10000&&!failures.has(key)){for(const[k,v]of failures)if(v.until<=Date.now())failures.delete(k);if(failures.size>=10000)fail(429,'Sign-in capacity reached. Retry later.');}
+    failures.set(key, { count: limit && limit.until > Date.now() ? limit.count + 1 : 1, until: Date.now() + 900_000 }); fail(401, 'Sign-in details or authenticator code are incorrect, or this account is inactive.');
   }
   failures.delete(key); audit(user, 'Signed in'); openSession(res, user); res.json({ user: publicUser(user) });
 }));
@@ -146,45 +200,81 @@ workspaceRouter.post('/auth/signup', route((req, res) => {
   const email = safeText(req.body.email).toLowerCase(); const password = String(req.body.password || '');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 8 || password.length > 200 || !safeText(req.body.name) || !safeText(req.body.businessName)) fail(400, 'Enter your name, business name, a valid email, and a password of 8–200 characters.');
   if (db.users.some(u => u.email === email)) fail(409, 'An account already exists for this email.');
+  let selection:any; if(req.body.planSelection){try{selection=subscriptionQuote(req.body.planSelection.planId,req.body.planSelection.cycle);}catch{fail(400,'Choose a valid plan and billing period.');}}
   const org = defaults(safeText(req.body.businessName), email);
   const user = { id: id(), assignedOrgId: org.id, name: safeText(req.body.name), email, mobile: safeText(req.body.mobile), passwordHash: passwordHash(password), role: 'org_admin', isActive: true };
-  db.organisations.push(org); db.users.push(user); audit(user, 'Created workspace'); openSession(res, user); res.status(201).json({ user: publicUser(user) });
+  db.organisations.push(org); db.users.push(user); startTrial(db, org.id, now()); if(selection)db.billing_preferences.push({id:org.id,orgId:org.id,planId:selection.id,cycle:selection.cycle,updatedAt:now(),updatedBy:user.name}); audit(user, 'Created workspace'); openSession(res, user); res.status(201).json({ user: publicUser(user) });
 }));
 workspaceRouter.post('/auth/logout', route((req, res) => { const token = cookie(req); db.sessions = db.sessions.filter(s => s.tokenHash !== hash(token || '')); persist(); res.clearCookie('invozio_session', { path: '/' }); res.json({ ok: true }); }));
 workspaceRouter.post('/auth/reset-request', route(async (req, res) => {
-  const email = safeText(req.body.email).toLowerCase(); const user = db.users.find(u => u.email === email && !u.demo);
-  if (user && process.env.RESEND_API_KEY && process.env.EMAIL_FROM && process.env.APP_URL) {
+  const email = safeText(req.body.email).toLowerCase(); const user = db.users.find(u => u.email === email && !u.demo && !u.ssoOnly);
+  db.reset_tokens=db.reset_tokens.filter(t=>t.expiresAt>now());
+  if (user && user.isActive && db.reset_tokens.filter(t=>t.userId===user.id).length<3 && process.env.RESEND_API_KEY && process.env.EMAIL_FROM && process.env.APP_URL) {
     const token = randomBytes(32).toString('hex'); db.reset_tokens.push({ tokenHash: hash(token), userId: user.id, expiresAt: new Date(Date.now() + 1800_000).toISOString() }); persist();
-    await sendEmail(user.email, 'Reset your Invozio password', `Reset your password using this link within 30 minutes: ${process.env.APP_URL}/?reset=${token}`, `reset-${id()}`);
+    try{await sendEmail(user.email, 'Reset your Invozio password', `Reset your password using this link within 30 minutes: ${process.env.APP_URL}/?reset=${token}`, `reset-${id()}`);}catch{logEvent('password_reset_delivery_failed',{code:'EMAIL_DELIVERY_FAILURE'});}
   }
   res.json({ message: 'If this account exists and email delivery is connected, a reset link will be sent.' });
 }));
 workspaceRouter.post('/auth/reset', route((req, res) => {
   const token = db.reset_tokens.find(t => t.tokenHash === hash(String(req.body.token || '')) && t.expiresAt > now());
-  if (!token || String(req.body.password || '').length < 8) fail(400, 'This reset link is invalid or expired, or the password is too short.');
-  const user = db.users.find(u => u.id === token.userId); user.passwordHash = passwordHash(req.body.password); db.reset_tokens = db.reset_tokens.filter(t => t.userId !== user.id); db.sessions = db.sessions.filter(s => s.userId !== user.id); persist(); res.json({ ok: true });
+  if (!token || String(req.body.password || '').length < 8 || String(req.body.password||'').length>200) fail(400, 'This reset link is invalid or expired, or the password is too short.');
+  const user = db.users.find(u => u.id === token.userId && u.isActive && !u.demo);if(!user||user.ssoOnly)fail(400,'This reset link is invalid or expired.');if(user.mfaEnabled&&!premium.verifyFactor(user,safeText(req.body.code,50)))fail(400,'Enter a current authenticator or unused recovery code to reset this account.'); user.passwordHash = passwordHash(req.body.password); db.reset_tokens = db.reset_tokens.filter(t => t.userId !== user.id); db.sessions = db.sessions.filter(s => s.userId !== user.id); persist(); res.json({ ok: true });
 }));
 function portalFor(token: string) { const record = db.portal_tokens.find(t => t.tokenHash === hash(token) && t.expiresAt > now()); if (!record) fail(401, 'This secure link has expired or is invalid. Ask the business for a new link.'); const invoice = db.invoices.find(i => i.id === record.invoiceId && i.orgId === record.orgId); if (!invoice) fail(404, 'Invoice not found.'); return invoice; }
-workspaceRouter.get('/portal/:token', route((req, res) => { const invoice = portalFor(req.params.token); const org = db.organisations.find(o => o.id === invoice.orgId); if (!db.events.some(e => e.invoiceId === invoice.id && e.type === 'viewed')) { event(invoice, 'viewed', 'Customer opened the secure invoice link', 'Customer'); persist(); } const settings = { businessName: org?.name, logoUrl: org?.logoUrl, brandColor: org?.brandColor, email: org?.email, phone: org?.phone, address: org?.address, gstin: org?.gstin, pan: org?.pan, contactPerson: org?.contactPerson, tagline: org?.tagline, accountName: org?.accountName, accountNumber: org?.accountNumber, accountType: org?.accountType, bankName: org?.bankName, ifsc: org?.ifsc, upiId: org?.upiId, signatureUrl: org?.signatureUrl, invoiceTemplate: org?.invoiceTemplate, printFormat: org?.printFormat }; res.json({ invoice, settings, paymentConnected: !org?.demo && !!paymentConfig(invoice.orgId), events: db.events.filter(e => e.invoiceId === invoice.id).map(({ type, createdAt }) => ({ type, createdAt })) }); }));
+workspaceRouter.get('/portal/:token', route((req, res) => { const invoice = portalFor(req.params.token); const org = db.organisations.find(o => o.id === invoice.orgId); if (!db.events.some(e => e.invoiceId === invoice.id && e.type === 'viewed')) { event(invoice, 'viewed', 'Customer opened the secure invoice link', 'Customer'); persist(); } const settings = { businessName: org?.name, logoUrl: org?.logoUrl, brandColor: org?.brandColor, invoiceThemeColor: org?.invoiceThemeColor, invoicePrintConfig: org?.invoicePrintConfig, email: org?.email, phone: org?.phone, address: org?.address, gstin: org?.gstin, pan: org?.pan, contactPerson: org?.contactPerson, tagline: org?.tagline, accountName: org?.accountName, accountNumber: org?.accountNumber, accountType: org?.accountType, bankName: org?.bankName, ifsc: org?.ifsc, upiId: org?.upiId, signatureUrl: org?.signatureUrl, invoiceTemplate: org?.invoiceTemplate, printFormat: org?.printFormat }; res.json({ invoice, settings, paymentConnected: !org?.demo && !!paymentConfig(invoice.orgId), events: db.events.filter(e => e.invoiceId === invoice.id).map(({ type, createdAt }) => ({ type, createdAt })) }); }));
 workspaceRouter.post('/portal/:token/accept', route((req, res) => { const invoice = portalFor(req.params.token); if (invoice.type !== 'proforma') fail(400, 'Only estimates can be accepted.'); if (!invoice.acceptedAt) { invoice.acceptedAt = now(); event(invoice, 'accepted', 'Customer accepted the estimate', 'Customer'); persist(); } res.json({ ok: true }); }));
 workspaceRouter.post('/portal/:token/payment-link', route(async (req, res) => { const invoice = portalFor(req.params.token); const org = db.organisations.find(o => o.id === invoice.orgId); if (org?.demo) fail(409, 'Live payments are disabled in the demo.'); res.json(await paymentLink(invoice)); }));
 
 const expansionContext = { db, id, now, persist, fail, manager, audit, nextNumber, event };
 workspaceRouter.use(publicCommerceRouter(expansionContext));
+workspaceRouter.use(premium.publicRouter);
+workspaceRouter.use('/v1',premium.apiRouter);
 workspaceRouter.use((req: any, res, next) => { req.user = sessionUser(req); if (!req.user) return res.status(401).json({ error: 'Please sign in to continue.' }); next(); });
+workspaceRouter.use(premium.enrollmentGate);
+workspaceRouter.use(identity.privateRouter);
+workspaceRouter.use((req:any,_res,next)=>{const readonly=req.user.role==='accountant'&&!['GET','HEAD','OPTIONS'].includes(req.method)&&!/^\/(auth\/|enterprise\/)/.test(req.path);const restricted=restrictedBranches(db,req.user)&&!/^\/(workspace$|session$|auth\/|billing(?:\/|$)|enterprise(?:\/|$)|invoices\/|data\/(invoices|expenses)\/)/.test(req.path);if(readonly||restricted)return next(Object.assign(new Error(readonly?'Accountant access cannot alter operational records. Use correction requests and journal tools.':'This operation requires organization-wide access. Use the branch workspaces available to your account.'),{status:403}));next();});
+workspaceRouter.use((req,res,next)=>req.path.startsWith('/auth/mfa')?premium.router(req,res,next):next());
+workspaceRouter.use((req:any,_res,next)=>{try{
+  if(['GET','HEAD','OPTIONS'].includes(req.method))return next();
+  if(req.user.role==='viewer')return next(); // Route handlers return the original permission error before validating input.
+  const dates:string[]=[];const scoped=(table:string,rowId:any)=>db[table]?.find(r=>r.id===rowId&&r.orgId===req.user.assignedOrgId);
+  const document=req.path.match(/^\/data\/(invoices|expenses)\/([^/]+)$/);
+  if(document){const old=scoped(document[1],document[2]);if(old)dates.push(old.invoiceDate||old.date);if(req.method!=='DELETE')dates.push(req.body.invoiceDate||req.body.date||old?.invoiceDate||old?.date);if(req.body.paymentDate)dates.push(req.body.paymentDate);}
+  const workflow=req.path.match(/^\/invoices\/([^/]+)\/(workflow|convert)$/);if(workflow){const i=scoped('invoices',workflow[1]);if(i)dates.push(i.invoiceDate);}
+  if(/^\/commerce\/(payments|credit-notes|refunds|stock-adjustments)$/.test(req.path)){dates.push(req.body.date);if(req.body.invoiceId){const i=scoped('invoices',req.body.invoiceId);if(i?.fx)fail(409,'Use Currency invoicing to record settlements. Foreign-currency credit notes and refunds require manual accountant review.');}}
+  const match=req.path.match(/^\/commerce\/bank-transactions\/([^/]+)\/(match|unmatch)$/);if(match){const t=scoped('bank_transactions',match[1]);if(t){dates.push(t.date);if(match[2]==='unmatch')dates.push(businessDate());const receipt=scoped('payment_entries',req.body.paymentEntryId),i=scoped('invoices',req.body.invoiceId||t.invoiceId||receipt?.invoiceId);if(i?.fx)fail(409,'Currency settlements cannot be recorded or reversed through statement matching.');}}
+  if(/^\/operations\/stock-(receipts|transfers)$/.test(req.path))dates.push(req.body.date||businessDate());
+  for(const date of dates)openPeriod(db,req.user.assignedOrgId,date,fail);next();
+}catch(e){next(e);}});
+const sessionId=(s:Row)=>hash('session:'+s.userId+':'+s.tokenHash).slice(0,32);
+workspaceRouter.get('/auth/sessions',route((req,res)=>res.json({sessions:db.sessions.filter(s=>s.userId===req.user.id&&s.expiresAt>now()).map(s=>({id:sessionId(s),current:s.tokenHash===hash(cookie(req)||''),createdAt:s.createdAt||null,expiresAt:s.expiresAt}))})));
+workspaceRouter.post('/auth/sessions/revoke-others',route((req,res)=>{const current=hash(cookie(req)||''),count=db.sessions.filter(s=>s.userId===req.user.id&&s.tokenHash!==current).length;db.sessions=db.sessions.filter(s=>s.userId!==req.user.id||s.tokenHash===current);audit(req.user,'Revoked other sign-in sessions');persist();res.json({revoked:count});}));
+workspaceRouter.delete('/auth/sessions/:id',route((req,res)=>{const target=db.sessions.find(s=>s.userId===req.user.id&&sessionId(s)===req.params.id);if(!target)fail(404,'Session not found.');if(target.tokenHash===hash(cookie(req)||''))fail(409,'Use Sign out to end the current session.');db.sessions=db.sessions.filter(s=>s!==target);audit(req.user,'Revoked a sign-in session');persist();res.json({ok:true});}));
+workspaceRouter.use('/billing', billing.router);
+workspaceRouter.use(billing.gate);
+workspaceRouter.use('/enterprise',enterprise.router);
+workspaceRouter.use(premium.router);
+workspaceRouter.use('/operations/integrations', integrationRouter(expansionContext));
+workspaceRouter.use(['/operations/status','/operations/backup','/operations/recovery'],(req:any,_res,next)=>{if(!isOperator(req.user))return next(Object.assign(new Error('Server diagnostics and backups are restricted to configured operators.'),{status:403}));next();});
+workspaceRouter.get('/operations/recovery', route((req,res) => { if(!admin(req.user)) fail(403,'Administrator access required.');res.json({bundles:recoveryBundles(dataDir),restoreMode:'offline-operator',includesOriginals:true}); }));
+workspaceRouter.post('/operations/recovery', route(async(req,res) => { if(!admin(req.user)) fail(403,'Administrator access required.');const result=await createRecoveryBundle(workspaceStorage);audit(req.user,'Created a complete recovery bundle including invoice originals');persist();res.status(201).json(result); }));
+workspaceRouter.post('/operations/recovery/:id/verify', route(async(req,res) => {if(!admin(req.user)) fail(403,'Administrator access required.');if(!/^recovery-[\w.-]+$/.test(req.params.id)) fail(400,'Choose a server-created recovery bundle.');try{const {manifest,...result}=await verifyRecoveryBundle(path.join(dataDir,'recovery',req.params.id),req.user.assignedOrgId);audit(req.user,'Verified complete recovery bundle integrity');persist();res.json(result);}catch{fail(409,'Recovery verification failed. Check missing or altered database/original files on the server.');}}));
 workspaceRouter.use('/commerce', commerceRouter({ db, id, now, persist, fail, manager, audit, invoiceOf, event }));
 workspaceRouter.use('/commerce', reconciliationRouter({ db, id, now, persist, fail, manager, audit, invoiceOf, event }));
 workspaceRouter.use('/operations', warehouseRouter(expansionContext));
 workspaceRouter.use('/operations', retailRouter(expansionContext));
-workspaceRouter.get('/operations/status', route((req, res) => { if (!admin(req.user)) fail(403, 'Administrator access required.'); res.json({ storage: workspaceStorage.status(), uptimeSeconds: Math.floor(process.uptime()), failedWrites, pendingOrders: db.store_orders.filter(o => own(o, req.user) && o.status === 'requested').length, failedEmails: db.messages.filter(m => own(m, req.user) && m.status === 'failed').length }); }));
+workspaceRouter.use('/gst', gstRouter({ ...expansionContext, dataDir }));
+workspaceRouter.get('/operations/status', route((req, res) => { if (!admin(req.user)) fail(403, 'Administrator access required.'); res.json({ runtime:req.app.locals.runtime?.()||null, operator:true, storage: workspaceStorage.status(), uptimeSeconds: Math.floor(process.uptime()), failedWrites, pendingOrders: db.store_orders.filter(o => own(o, req.user) && o.status === 'requested').length, failedEmails: db.messages.filter(m => own(m, req.user) && m.status === 'failed').length }); }));
 workspaceRouter.post('/operations/backup', route((req, res) => { if (!admin(req.user)) fail(403, 'Administrator access required.'); const backup = workspaceStorage.backup(); audit(req.user, 'Created an operator database backup'); persist(); res.json(backup); }));
 workspaceRouter.get('/workspace', route((req, res) => {
   const user = req.user; const data: Row = {};
-  const allowedInvoices = new Set(db.invoices.filter(i => own(i, user) && (user.role !== 'staff' || i.createdBy === user.name)).map(i => i.id));
-  for (const table of ['customers', 'products', 'invoices', 'expenses', 'audit_logs', 'events', 'recurring', 'messages']) data[table] = db[table].filter(r => own(r, user) && (table !== 'audit_logs' || admin(user)) && (user.role !== 'staff' || !['invoices', 'events', 'messages'].includes(table) || allowedInvoices.has(table === 'invoices' ? r.id : r.invoiceId)));
+  if(orgOf(user)?.mfaRequired&&!user.mfaEnabled)return res.json({user:publicUser(user),data:{organisations:[safeOrg(orgOf(user))],users:[publicUser(user)],invoices:[],customers:[],products:[],expenses:[]},integrations:{},enrollmentRequired:true});
+  const allowedInvoices = new Set(db.invoices.filter(i => visibleBranch(db,user,i) && (user.role !== 'staff' || i.createdBy === user.name)).map(i => i.id));
+  for (const table of ['customers', 'products', 'invoices', 'expenses', 'audit_logs', 'events', 'recurring', 'messages']) data[table] = db[table].filter(r => own(r, user) && (!['invoices','expenses'].includes(table)||visibleBranch(db,user,r)) && (!['events','messages'].includes(table)||allowedInvoices.has(r.invoiceId)) && (table !== 'audit_logs' || admin(user)) && (user.role !== 'staff' || !['invoices', 'events', 'messages'].includes(table) || allowedInvoices.has(table === 'invoices' ? r.id : r.invoiceId)));
   data.users = admin(user) ? db.users.filter(u => u.assignedOrgId === user.assignedOrgId).map(publicUser) : [publicUser(user)];
   data.inventory = inventorySnapshot(db, user.assignedOrgId);
   const stock = warehouseSnapshot(db, user.assignedOrgId);
+  if(restrictedBranches(db,user)||user.currentBranchId&&user.currentBranchId!=='*'){const allowed=new Set(['main',...db.branches.filter(b=>b.orgId===user.assignedOrgId).map(b=>b.id)].filter(bid=>branchAccess(db,user,bid)&&(!user.currentBranchId||user.currentBranchId==='*'||bid===user.currentBranchId)).map(bid=>bid==='main'?'main':db.branches.find(b=>b.id===bid)?.warehouseId));stock.locations=stock.locations.filter(w=>allowed.has(w.id));stock.stock=stock.stock.filter(w=>allowed.has(w.warehouseId)).map(w=>({...w,totalQuantity:undefined}));stock.batches=stock.batches.map(b=>({...b,locations:b.locations.filter((w:Row)=>allowed.has(w.warehouseId)),quantity:b.locations.filter((w:Row)=>allowed.has(w.warehouseId)).reduce((s:number,w:Row)=>s+w.quantity,0)}));stock.serials=stock.serials.filter(s=>allowed.has(s.warehouseId));data.inventory=data.inventory.map((p:Row)=>({...p,quantity:stock.stock.filter(s=>s.productId===p.productId).reduce((n,s)=>n+s.quantity,0)}));}
   data.warehouses = stock.locations; data.warehouse_stock = stock.stock; data.stock_batches = stock.batches; data.stock_serials = stock.serials;
   for (const table of ['stock_transfers','store_settings','store_orders','loyalty_settings','loyalty_entries','loyalty_rewards']) data[table] = manager(user) ? db[table].filter(r => own(r, user)) : [];
   data.credit_notes = user.role !== 'staff' ? db.credit_notes.filter(n => own(n, user)) : [];
@@ -195,10 +285,10 @@ workspaceRouter.get('/workspace', route((req, res) => {
   data.organisations = [safeOrg(orgOf(user))]; res.json({ user: publicUser(user), data, integrations: { email: !!(process.env.RESEND_API_KEY && process.env.EMAIL_FROM), payments: !!paymentConfig(user.assignedOrgId), paymentWebhooks: !!paymentConfig(user.assignedOrgId), aiExtraction: !!process.env.GEMINI_API_KEY, appUrl: !!process.env.APP_URL && !process.env.APP_URL.startsWith('MY_') } });
 }));
 const fields: Record<string, string[]> = {
-  organisations: ['name', 'tagline', 'contactPerson', 'logoUrl', 'gstin', 'pan', 'address', 'email', 'phone', 'accountName', 'accountNumber', 'ifsc', 'accountType', 'bankName', 'upiId', 'invoicePrefix', 'receiptPrefix', 'purchaseOrderPrefix', 'financialYear', 'termsAndConditions', 'signatureUrl', 'theme', 'compactMode', 'invoiceTemplate', 'brandColor', 'customFields', 'defaultNotes', 'approvalRequired', 'reminders', 'printFormat'],
+  organisations: ['name', 'tagline', 'contactPerson', 'logoUrl', 'gstin', 'pan', 'address', 'email', 'phone', 'accountName', 'accountNumber', 'ifsc', 'accountType', 'bankName', 'upiId', 'invoicePrefix', 'receiptPrefix', 'purchaseOrderPrefix', 'financialYear', 'termsAndConditions', 'signatureUrl', 'theme', 'compactMode', 'invoiceTemplate', 'invoicePrintConfig', 'invoiceThemeColor', 'brandColor', 'customFields', 'defaultNotes', 'approvalRequired', 'reminders', 'printFormat'],
   customers: ['customerName', 'address', 'gstin', 'pan', 'contactPerson', 'email', 'phone', 'creditLimit', 'paymentTerms', 'priceTier'],
   products: ['productName', 'hsnSac', 'gstRate', 'unitCost', 'defaultRate', 'sku', 'barcode', 'category', 'unit', 'trackStock', 'openingStock', 'reorderLevel', 'wholesaleRate'],
-  invoices: ['invoiceNo', 'poNumber', 'invoiceDate', 'dueDate', 'customerId', 'customerDetails', 'items', 'countryOfSupply', 'placeOfSupply', 'subtotal', 'cgstTotal', 'sgstTotal', 'igstTotal', 'roundOff', 'grandTotal', 'status', 'paymentDate', 'paymentMode', 'transactionRef', 'type', 'notes', 'attachmentUrl', 'amountPaid'],
+  invoices: ['invoiceNo', 'poNumber', 'invoiceDate', 'dueDate', 'customerId', 'customerDetails', 'items', 'countryOfSupply', 'placeOfSupply', 'subtotal', 'cgstTotal', 'sgstTotal', 'igstTotal', 'cessTotal', 'roundOff', 'grandTotal', 'status', 'paymentDate', 'paymentMode', 'transactionRef', 'type', 'notes', 'attachmentUrl', 'amountPaid', 'gstRegistrationId', 'gstSupplyType', 'supplierInvoiceNo', 'reverseCharge','projectId'],
   expenses: ['date', 'category', 'amount', 'description', 'paymentMode', 'referenceNo'],
   users: ['name', 'email', 'mobile', 'role', 'isActive'],
 };
@@ -207,22 +297,28 @@ workspaceRouter.put('/data/:table/:id', route((req, res) => {
   if (!fields[table] || !editor(user)) fail(403, 'You do not have permission to change this data.');
   if (['users', 'organisations'].includes(table) && !admin(user)) fail(403, 'Administrator access is required.');
   const old = db[table].find(r => r.id === rowId);
+  if(table==='users'&&process.env.NODE_ENV==='production'&&!isOperator(user)&&(isOperator({id:rowId,role:'org_admin'})||(old&&isOperator(old))))fail(403,'Only a server operator can change an operator account.');
   if (old && (table === 'organisations' ? old.id !== user.assignedOrgId : table === 'users' ? old.assignedOrgId !== user.assignedOrgId : !own(old, user))) fail(403, 'This record belongs to another workspace.');
   if (table === 'organisations' && rowId !== user.assignedOrgId) fail(403, 'This workspace cannot be changed.');
   if (table === 'invoices' && old && user.role === 'staff' && old.createdBy !== user.name) fail(403, 'You can only edit your own invoices.');
   const clean = Object.fromEntries(fields[table].filter(key => req.body[key] !== undefined).map(key => [key, req.body[key]]));
   const row: Row = { ...old, ...clean, id: rowId, orgId: user.assignedOrgId, createdBy: old?.createdBy || user.name, createdAt: old?.createdAt || now() };
   if (table === 'users') {
-    if (!['org_admin', 'manager', 'staff', 'viewer'].includes(row.role)) fail(400, 'Invalid role.');
+    if (!['org_admin', 'manager', 'staff', 'viewer','accountant'].includes(row.role)) fail(400, 'Invalid role.');
     if (rowId === user.id && (!row.isActive || row.role !== user.role)) fail(400, 'You cannot deactivate yourself or change your own role.');
     row.email = safeText(row.email).toLowerCase(); if (!row.email || db.users.some(u => u.id !== rowId && u.email === row.email)) fail(409, 'This email is unavailable.');
     row.assignedOrgId = user.assignedOrgId;
-    if (req.body.password) { if (String(req.body.password).length < 8) fail(400, 'Use a password of at least 8 characters.'); row.passwordHash = passwordHash(req.body.password); }
+    if (req.body.password) { if(old?.ssoOnly)fail(409,'Company-managed accounts use identity-provider authentication.');if (String(req.body.password).length < 8 || String(req.body.password).length>200) fail(400, 'Use a password of at least 8 characters.'); row.passwordHash = passwordHash(req.body.password); }
     if (!row.passwordHash && !old) fail(400, 'A password is required for a new team member.');
   }
   if (table === 'organisations') {
-    if (row.invoiceTemplate && !['advanced-gst','luxury','modern','minimal','professional'].includes(row.invoiceTemplate)) fail(400, 'Choose a valid invoice template.');
+    if (row.gstin && row.gstin !== old?.gstin && !validGSTIN(row.gstin)) fail(400, 'GSTIN format or checksum is invalid.');
+    if (row.gstin !== old?.gstin && db.gst_returns.some(r => r.orgId === user.assignedOrgId && r.registrationId === 'primary' && ['Filed','Amended'].includes(r.status))) fail(409, 'The primary GSTIN has filed returns. Add a separate GST registration instead.');
+    if (row.invoiceTemplate && !invoiceTemplates.some(theme => theme.id === row.invoiceTemplate)) fail(400, 'Choose a valid invoice template.');
     if (row.printFormat && !['a4','a5','thermal80','thermal58'].includes(row.printFormat)) fail(400, 'Choose a valid print format.');
+    if (row.invoicePrintConfig !== undefined && (!row.invoicePrintConfig || typeof row.invoicePrintConfig !== 'object' || Array.isArray(row.invoicePrintConfig) || Object.entries(row.invoicePrintConfig).some(([key, value]) => !['showBankDetails','showUpiQr','showNotes','showSignature','showFooter','showCoverTheme'].includes(key) || typeof value !== 'boolean'))) fail(400, 'Choose valid invoice display options.');
+    if (row.invoiceThemeColor && !/^#[0-9a-f]{6}$/i.test(row.invoiceThemeColor)) fail(400, 'Choose a valid invoice accent colour.');
+    if (row.invoiceTemplate && row.printFormat !== 'thermal58' && row.printFormat !== 'thermal80') row.printFormat = effectivePrintFormat(row);
     if (row.brandColor && !/^#[0-9a-f]{6}$/i.test(row.brandColor)) fail(400, 'Choose a valid brand colour.');
     if (row.reminders) {
       const days = row.reminders.days;
@@ -248,7 +344,18 @@ workspaceRouter.put('/data/:table/:id', route((req, res) => {
     if (row.trackStock && !old?.stockTrackedFrom) row.stockTrackedFrom = now();
   }
   if (table === 'expenses' && (!Number.isFinite(Number(row.amount)) || Number(row.amount) < 0)) fail(400, 'Enter a valid expense amount.');
+  if(table==='expenses'&&old?.projectId)fail(409,'Project costs are immutable expense records. Record a separate correcting expense through your accountant.');
+  if(['invoices','expenses'].includes(table)){if(old&&!visibleBranch(db,user,old))fail(404,'Record not found in this branch.');let bid:string;try{bid=selectedBranch(db,user,old?branchOf(old):user.currentBranchId&&user.currentBranchId!=='*'?user.currentBranchId:'main');}catch(e:any){fail(403,e.message);}row.branchId=bid;if(table==='invoices'&&!old&&bid!=='main'){const org=orgOf(user)!,code=db.branches.find(b=>b.id===bid)?.code;row.invoiceNo=nextNumber(org,(row.type==='proforma'?'EST':row.type==='purchase_order'?org.purchaseOrderPrefix||'PUR':row.type==='receipt'?org.receiptPrefix||'REC':org.invoicePrefix||'INV')+'/'+code);}}
   if (table === 'invoices') {
+    row.createdById=old?.createdById||user.id;
+    if(req.body.offlineDraft&&row.branchId!=='main')fail(409,'Branch invoice drafts must be reviewed online before saving.');
+    if(row.branchId!=='main'){const wid=db.branches.find(b=>b.id===row.branchId)?.warehouseId;if(!wid)fail(400,'Choose a valid branch warehouse.');if(row.items?.some((i:Row)=>i.warehouseId&&i.warehouseId!==wid))fail(403,'This invoice can consume only its branch warehouse stock.');row.items=(row.items||[]).map((i:Row)=>({...i,warehouseId:wid}));}
+    if(row.projectId&&!db.projects.some(p=>p.id===row.projectId&&own(p,user)&&p.customerId===row.customerId))fail(400,'Choose a project belonging to this invoice customer.');
+    if(old?.fx&&['items','invoiceNo','invoiceDate','customerId','customerDetails','subtotal','grandTotal','cgstTotal','sgstTotal','igstTotal','cessTotal','placeOfSupply','countryOfSupply','gstRegistrationId','gstSupplyType','reverseCharge','roundOff','status','amountPaid','type'].some(k=>JSON.stringify(row[k])!==JSON.stringify(old[k])))fail(409,'Currency snapshots are fixed. Use currency settlements for payments and keep the original financial lines.');
+    if (old && gstRecordLocked(db, user.assignedOrgId, rowId) && ['invoiceNo','supplierInvoiceNo','invoiceDate','customerDetails','items','subtotal','cgstTotal','sgstTotal','igstTotal','cessTotal','roundOff','grandTotal','placeOfSupply','type','gstRegistrationId','gstSupplyType','reverseCharge'].some(k => JSON.stringify(old[k]) !== JSON.stringify(row[k])) || old && gstRecordLocked(db, user.assignedOrgId, rowId) && row.status === 'Cancelled' && old.status !== 'Cancelled') fail(409, 'This invoice is protected by a filed GST snapshot. Create a linked amendment or note.');
+    if (row.gstSupplyType && !supplyTypes.includes(row.gstSupplyType)) fail(400, 'Choose a valid GST supply classification.');
+    if (row.gstRegistrationId && row.gstRegistrationId !== 'primary' && !db.gst_registrations.some(r => r.orgId === user.assignedOrgId && r.registrationId === row.gstRegistrationId)) fail(400, 'Choose a GST registration belonging to this business.');
+    if (!old || old.gstRegistrationId !== row.gstRegistrationId) row.gstIssuerGSTIN = gstRegistration(db, user.assignedOrgId, row.gstRegistrationId || 'primary').gstin;
     if (req.body.offlineDraft === true) {
       if (old) { if (old.offlineRequestId === rowId) return res.json(old); fail(409, 'A server document already uses this ID. Review it before removing the device copy.'); }
       if (!db.customers.some(c => c.id === row.customerId && own(c, user))) fail(409, 'Choose an existing workspace customer before syncing this draft.');
@@ -263,9 +370,12 @@ workspaceRouter.put('/data/:table/:id', route((req, res) => {
     if (row.items.some((i: Row) => !Number.isFinite(i.total) || i.total < 0)) fail(400, 'Invalid line item totals.');
     const sum = row.items.reduce((total: number, item: Row) => total + item.total, 0) + (row.roundOff || 0);
     if (Math.abs(sum - row.grandTotal) > 1) fail(400, 'Invoice total does not match the line items.');
-    row.workflow = old?.workflow || (orgOf(user)?.approvalRequired || req.body.offlineDraft === true ? 'draft' : 'approved');
+    const policy=approvalPolicy(db,user.assignedOrgId,row.grandTotal);
+    row.workflow = old?.workflow || (orgOf(user)?.approvalRequired || policy || needsAutomationApproval(db,row) || req.body.offlineDraft === true ? 'draft' : 'approved');
     if (row.status === 'Paid') row.amountPaid = row.grandTotal;
     if (['approved', 'sent'].includes(old?.workflow) && orgOf(user)?.approvalRequired && ['invoiceNo', 'invoiceDate', 'dueDate', 'customerDetails', 'items', 'grandTotal', 'notes'].some(key => JSON.stringify(old?.[key]) !== JSON.stringify(row[key]))) row.workflow = 'draft';
+    if(old&&['review','approved','sent'].includes(old.workflow)&&(policy||old.approvalRequiredCount||orgOf(user)?.approvalRequired||needsAutomationApproval(db,row))&&['invoiceNo','invoiceDate','dueDate','customerDetails','items','grandTotal','notes','projectId'].some(key=>JSON.stringify(old[key])!==JSON.stringify(row[key]))){row.workflow='draft';row.approvalVotes=[];}
+    if(!['approved','sent'].includes(row.workflow)&&(Number(row.amountPaid||0)>0||row.status==='Paid'))fail(409,'Approve the invoice before recording a payment.');
     assertCommerceInvoice(db, row, old, fail);
     if (db.bank_transactions.some(t => t.invoiceId === row.id && t.status === 'matched') && (row.status === 'Cancelled' || Number(row.amountPaid || 0) < Number(old?.amountPaid || 0))) fail(409, 'Unmatch statement receipts before cancelling this invoice or reducing its received amount.');
     syncPaymentHistory(db, row, old, user.name, id, now);
@@ -277,13 +387,17 @@ workspaceRouter.put('/data/:table/:id', route((req, res) => {
 workspaceRouter.delete('/data/:table/:id', route((req, res) => {
   const { table, id: rowId } = req.params; const user = req.user;
   if (!fields[table] || !manager(user) || table === 'organisations') fail(403, 'You cannot delete this record.');
+  if(table==='users'&&process.env.NODE_ENV==='production'&&!isOperator(user)&&(isOperator({id:rowId,role:'org_admin'})||isOperator(db.users.find(u=>u.id===rowId))))fail(403,'Only a server operator can remove an operator account.');
   if (table === 'users' && (!admin(user) || rowId === user.id)) fail(403, 'You cannot delete this user.');
-  const row = db[table].find(r => r.id === rowId && (table === 'users' ? r.assignedOrgId === user.assignedOrgId : own(r, user))); if (!row) fail(404, 'Record not found.');
+  const row = db[table].find(r => r.id === rowId && (table === 'users' ? r.assignedOrgId === user.assignedOrgId : own(r, user))); if (!row||['invoices','expenses'].includes(table)&&!visibleBranch(db,user,row)) fail(404, 'Record not found.');
   if (table === 'invoices') {
+    if(row.milestoneId||db.project_costs.some(c=>c.invoiceId===row.id))fail(409,'Keep project billing documents for their project history.');
+    if (gstRecordLocked(db, user.assignedOrgId, rowId)) fail(409, 'Invoices referenced by filed GST snapshots cannot be deleted.');
     if (db.payment_entries.some(p => p.invoiceId === row.id && p.orgId === row.orgId)) fail(409, 'This invoice has a receipt history. Keep it for your accounting records.');
     if (row.creditAmount) fail(409, 'Invoices with credit notes must remain in the ledger.');
     assertCommerceInvoice(db, { ...row, status: 'Cancelled' }, row, fail);
   }
+  if(table==='expenses'&&row.projectId)fail(409,'Keep project expense records for the project history.');
   if (table === 'products' && (db.stock_batches.some(b => b.productId === row.id) || db.stock_serials.some(s => s.productId === row.id) || db.stock_transfers.some(t => t.productId === row.id) || db.invoices.some(i => own(i, user) && i.items?.some((item: Row) => item.productId === row.id)) || db.stock_adjustments.some(a => a.productId === row.id))) fail(409, 'This product has a stock or document history. Keep it for your records.');
   if (table === 'customers' && db.invoices.some(i => own(i, user) && i.customerId === row.id)) fail(409, 'This customer has documents. Keep the customer for your ledger records.');
   db[table] = db[table].filter(r => r.id !== rowId); audit(user, `Deleted ${table} record ${rowId}`); persist(); res.json({ ok: true });
@@ -291,13 +405,9 @@ workspaceRouter.delete('/data/:table/:id', route((req, res) => {
 workspaceRouter.post('/invoices/:id/workflow', route((req, res) => {
   const invoice = invoiceOf(req.params.id, req.user); const action = req.body.action;
   if (!editor(req.user) || (req.user.role === 'staff' && invoice.createdBy !== req.user.name)) fail(403, 'You cannot change this invoice.');
-  let workflow: string;
-  if (action === 'submit' && invoice.workflow === 'draft') workflow = 'review';
-  else if (action === 'approve' && manager(req.user) && invoice.workflow === 'review') workflow = 'approved';
-  else if (action === 'return' && manager(req.user) && invoice.workflow === 'review') workflow = 'draft';
-  else fail(400, 'This workflow transition is not allowed.');
-  assertCommerceInvoice(db, { ...invoice, workflow }, invoice, fail);
-  invoice.workflow = workflow;
+  const change=approvalStep(db,invoice,req.user,action,safeText(req.body.comment,1000),fail);
+  assertCommerceInvoice(db, { ...invoice, ...change }, invoice, fail);
+  Object.assign(invoice,change);
   event(invoice, invoice.workflow, safeText(req.body.comment) || `Invoice moved to ${invoice.workflow}`, req.user.name); persist(); res.json(invoice);
 }));
 workspaceRouter.post('/invoices/:id/comment', route((req, res) => { const invoice = invoiceOf(req.params.id, req.user); if (!editor(req.user) || !safeText(req.body.comment)) fail(400, 'Enter a comment.'); event(invoice, 'comment', safeText(req.body.comment, 2000), req.user.name); persist(); res.json({ ok: true }); }));
@@ -306,7 +416,7 @@ workspaceRouter.post('/invoices/:id/portal-link', route((req, res) => { const in
 workspaceRouter.post('/invoices/:id/convert', route((req, res) => {
   const source = invoiceOf(req.params.id, req.user); if (!editor(req.user) || source.type !== 'proforma') fail(403, 'Only estimates can be converted.');
   const existing = db.invoices.find(i => i.estimateSourceId === source.id); if (existing) return res.json(existing);
-  const invoice: Row = { ...source, id: id(), type: 'invoice', invoiceNo: nextNumber(orgOf(req.user)), createdAt: now(), invoiceDate: businessDate(), status: 'Pending', amountPaid: 0, workflow: orgOf(req.user)?.approvalRequired ? 'draft' : 'approved', estimateSourceId: source.id };
+  const invoice: Row = { ...source, id: id(), type: 'invoice', invoiceNo: nextNumber(orgOf(req.user),branchOf(source)==='main'?orgOf(req.user)?.invoicePrefix:(orgOf(req.user)?.invoicePrefix||'INV')+'/'+db.branches.find(b=>b.id===branchOf(source))?.code), createdAt: now(), invoiceDate: businessDate(), status: 'Pending', amountPaid: 0, workflow: orgOf(req.user)?.approvalRequired ? 'draft' : 'approved', estimateSourceId: source.id };
   delete invoice.paymentLink; delete invoice.paymentLinkId; delete invoice.creditAmount;
   assertCommerceInvoice(db, invoice, undefined, fail);
   db.invoices.unshift(invoice); event(invoice, 'created', `Converted from ${source.invoiceNo}`, req.user.name); persist(); res.json(invoice);
@@ -337,6 +447,7 @@ async function sendInvoice(invoice: Row, user: Row, kind: string, key: string = 
 workspaceRouter.post('/invoices/:id/send', route(async (req, res) => { const invoice = invoiceOf(req.params.id, req.user); if (!editor(req.user)) fail(403, 'Read-only access.'); res.json(await sendInvoice(invoice, req.user, req.body.kind === 'reminder' ? 'reminder' : 'invoice')); }));
 const paymentLocks = new Map<string, Promise<Row>>();
 async function paymentLink(invoice: Row): Promise<Row> {
+  if(invoice.fx)fail(409,'This invoice is billed in foreign currency. Arrange payment with the business; INR checkout is not offered for this document.');
   if (paymentLocks.has(invoice.id)) return paymentLocks.get(invoice.id)!;
   const task = (async () => {
     const config = paymentConfig(invoice.orgId);
@@ -353,6 +464,7 @@ async function paymentLink(invoice: Row): Promise<Row> {
 workspaceRouter.post('/invoices/:id/payment-link', route(async (req, res) => { const invoice = invoiceOf(req.params.id, req.user); if (!editor(req.user) || orgOf(req.user)?.demo) fail(409, 'Live payments are disabled for this workspace or role.'); res.json(await paymentLink(invoice)); }));
 workspaceRouter.post('/recurring', route((req, res) => {
   const invoice = invoiceOf(req.body.invoiceId, req.user); if (!manager(req.user) || invoice.type !== 'invoice') fail(403, 'Choose a sales invoice and use a manager account.');
+  if(invoice.fx||invoice.projectId)fail(409,'Create a separate draft for each project or foreign-currency billing period.');
   if (![1, 3, 12].includes(Number(req.body.intervalMonths)) || !/^\d{4}-\d{2}-\d{2}$/.test(req.body.nextDate || '')) fail(400, 'Choose a valid frequency and next invoice date.');
   const schedule = { id: id(), orgId: req.user.assignedOrgId, invoiceId: invoice.id, invoiceName: invoice.invoiceNo, customerName: invoice.customerDetails.customerName, intervalMonths: Number(req.body.intervalMonths), nextDate: req.body.nextDate, anchorDay: Number(req.body.nextDate.slice(-2)), active: true, requireApproval: req.body.requireApproval !== false, createdBy: req.user.name };
   db.recurring.push(schedule); event(invoice, 'recurring', 'Recurring schedule created', req.user.name); persist(); res.status(201).json(schedule);
@@ -361,18 +473,22 @@ workspaceRouter.patch('/recurring/:id', route((req, res) => { if (!manager(req.u
 function advanceDate(date: string, months: number, day: number) { const value = new Date(`${date}T12:00:00Z`); value.setUTCDate(1); value.setUTCMonth(value.getUTCMonth() + months); const lastDay = new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth() + 1, 0)).getUTCDate(); value.setUTCDate(Math.min(day, lastDay)); return value.toISOString().slice(0, 10); }
 let jobsBusy = false;
 export async function runWorkspaceJobs() {
-  if (jobsBusy) return; jobsBusy = true;
+  if (jobsBusy || isDraining()) return; jobsBusy = true;
   try {
     for (const schedule of db.recurring.filter(s => s.active)) {
+      if(isDraining())break;
       const org = db.organisations.find(o => o.id === schedule.orgId); const source = db.invoices.find(i => i.id === schedule.invoiceId && i.orgId === schedule.orgId);
-      if (!org?.isActive || !source) continue;
+      if (!org?.isActive || !source || !subscriptionState(db,org.id,now(),enforceBilling()).businessFeatures) continue;
       // Limit catch-up per pass to prevent long blocking work after extended downtime.
       let count = 0;
       while (schedule.nextDate <= businessDate() && count++ < 12) {
+        try{openPeriod(db,org.id,schedule.nextDate,fail);}catch{schedule.lastError='The next occurrence is in a closed accounting period.';persist();break;}
         const occurrence = `${schedule.id}:${schedule.nextDate}`;
         if (!db.invoices.some(i => i.recurringOccurrence === occurrence)) {
           const due = new Date(`${schedule.nextDate}T12:00:00Z`); due.setUTCDate(due.getUTCDate() + 14);
-          const invoice = { ...source, id: id(), invoiceNo: nextNumber(org), invoiceDate: schedule.nextDate, dueDate: due.toISOString().slice(0, 10), createdAt: now(), status: 'Pending', amountPaid: 0, workflow: schedule.requireApproval || org.approvalRequired ? 'draft' : 'approved', recurringSourceId: schedule.id, recurringOccurrence: occurrence };
+          const invoice:Row = { ...source, id: id(), invoiceNo: nextNumber(org,branchOf(source)==='main'?org.invoicePrefix:(org.invoicePrefix||'INV')+'/'+db.branches.find(b=>b.id===branchOf(source))?.code), invoiceDate: schedule.nextDate, dueDate: due.toISOString().slice(0, 10), createdAt: now(), status: 'Pending', amountPaid: 0, workflow: schedule.requireApproval || org.approvalRequired || approvalPolicy(db,org.id,source.grandTotal) ? 'draft' : 'approved', recurringSourceId: schedule.id, recurringOccurrence: occurrence };
+          for(const key of ['fx','projectId','milestoneId','approvalVotes','approvalRequiredCount','approvalPolicyId','approvalNoSelf'])delete invoice[key];
+          if(schedule.projectId)invoice.projectId=schedule.projectId;
           for (const key of ['paymentLink', 'paymentLinkId', 'paymentLinkAmount', 'paymentDate', 'paymentMode', 'transactionRef', 'reminderSentDate', 'acceptedAt', 'creditAmount']) delete invoice[key];
           try { assertCommerceInvoice(db, invoice, undefined, fail); }
           catch { invoice.workflow = 'draft'; }
@@ -383,7 +499,8 @@ export async function runWorkspaceJobs() {
     }
     if (process.env.RESEND_API_KEY && process.env.EMAIL_FROM && process.env.APP_URL) {
       for (const invoice of db.invoices.filter(i => i.type === 'invoice' && balance(i) > 0 && ['approved', 'sent'].includes(i.workflow))) {
-        const org = db.organisations.find(o => o.id === invoice.orgId); if (!org?.isActive || org.demo || !org.reminders?.enabled || !invoice.customerDetails?.email) continue;
+        if(isDraining())break;
+        const org = db.organisations.find(o => o.id === invoice.orgId); if (!org?.isActive || org.demo || !org.reminders?.enabled || !invoice.customerDetails?.email || !subscriptionState(db,org.id,now(),enforceBilling()).businessFeatures) continue;
         const days = Math.floor((Date.parse(`${businessDate()}T00:00:00Z`) - Date.parse(`${invoice.dueDate}T00:00:00Z`)) / 86400_000);
         // One reminder per day; skip missed historical reminders rather than sending a burst.
         const milestone = [...org.reminders.days].sort((a, b) => b - a).find(d => days >= d);
@@ -393,10 +510,8 @@ export async function runWorkspaceJobs() {
         if (!db.messages.some(m => m.id === key && m.status === 'accepted')) { try { await sendInvoice(invoice, { name: 'Scheduled reminder' }, 'reminder', key); } catch { /* Persisted as failed for review and retry. */ } }
       }
     }
+    if(!isDraining()){enterprise.runLocalJobs();await premium.runWebhooks();}
   } finally { jobsBusy = false; }
 }
 workspaceRouter.post('/jobs/run', route(async (req, res) => { if (!manager(req.user)) fail(403, 'Manager access required.'); await runWorkspaceJobs(); res.json({ ok: true }); }));
-workspaceRouter.use((error: any, req: any, res: any, next: any) => { if (res.headersSent) return next(error); if (!error.status) console.error('Workspace error:', error.message); res.status(error.status || 500).json({ error: error.status ? error.message : 'The server could not complete this request. Please try again.' }); });
-
-
-
+workspaceRouter.use(runtimeError);

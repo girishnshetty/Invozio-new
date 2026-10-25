@@ -1,12 +1,15 @@
 import { StockAllocation } from './WarehouseOperations';
 import { today } from '../utils/billing';
+import { gstCalculator, money2, validGSTIN } from '../../shared/gst';
+import { api, SaaSStore } from '../utils/saasStore';
+import '../gst.css';
 import { formatCurrency } from '../utils/currency';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Customer, Product, Invoice, InvoiceItem, InvoiceStatus, CompanySettings } from '../types';
 import { 
   generateInvoiceNumber, 
@@ -87,7 +90,13 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
   const [phoneNotification, setPhoneNotification] = useState('');
 
   const [countryOfSupply, setCountryOfSupply] = useState(editInvoice ? editInvoice.countryOfSupply : 'India');
-  const [placeOfSupply, setPlaceOfSupply] = useState(editInvoice ? editInvoice.placeOfSupply : 'Karnataka (29)');
+  const [placeOfSupply, setPlaceOfSupply] = useState(editInvoice ? editInvoice.placeOfSupply : isPurchaseOrder ? companyStateCode : 'Karnataka (29)');
+  const [gstSupplyType, setSupplyType] = useState(editInvoice?.gstSupplyType || 'regular');
+  const [gstRegistrationId, setRegistrationId] = useState(editInvoice?.gstRegistrationId || 'primary');
+  const [supplierInvoiceNo, setSupplierNo] = useState(editInvoice?.supplierInvoiceNo || '');
+  const [reverseCharge, setReverseCharge] = useState(editInvoice?.reverseCharge || false);
+  const [gstProfiles, setGSTProfiles] = useState<any[]>([]);
+  useEffect(() => { const actor = SaaSStore.getSessionUser(); if (actor && ['manager','org_admin','super_admin'].includes(actor.role)) api('/gst/bootstrap').then(r => setGSTProfiles(r.registrations)).catch(() => {}); }, []);
   const [createdBy, setCreatedBy] = useState(editInvoice?.id ? editInvoice.createdBy : (settings.contactPerson || settings.businessName));
 
   // Items State
@@ -133,14 +142,14 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
   }, [
     autoSaveEnabled, invoiceNo, poNumber, invoiceDate, dueDate, selectedCustomerId, customerName, 
     customerAddress, customerGstin, customerPan, contactPerson, contactEmail, contactPhone, 
-    countryOfSupply, placeOfSupply, createdBy, items, status, paymentDate, paymentMode, transactionRef, notes, attachmentBase64
+    countryOfSupply, placeOfSupply, createdBy, items, status, paymentDate, paymentMode, transactionRef, notes, attachmentBase64, gstSupplyType, gstRegistrationId, supplierInvoiceNo, reverseCharge
   ]);
 
   const handleSaveDraft = () => {
     const draftData = {
       invoiceNo, poNumber, invoiceDate, dueDate, selectedCustomerId, customerName, customerAddress, 
       customerGstin, customerPan, contactPerson, contactEmail, contactPhone, 
-      countryOfSupply, placeOfSupply, createdBy, items, status, paymentDate, paymentMode, transactionRef, notes, attachmentBase64
+      countryOfSupply, placeOfSupply, createdBy, items, status, paymentDate, paymentMode, transactionRef, notes, attachmentBase64, gstSupplyType, gstRegistrationId, supplierInvoiceNo, reverseCharge
     };
     if (!customerName && !items.length) return;
     localStorage.setItem(draftKey, JSON.stringify(draftData));
@@ -168,6 +177,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
         setContactPhone(data.contactPhone || '');
         setCountryOfSupply(data.countryOfSupply || 'India');
         setPlaceOfSupply(data.placeOfSupply || 'Karnataka (29)');
+        setSupplyType(data.gstSupplyType || 'regular'); setRegistrationId(data.gstRegistrationId || 'primary'); setSupplierNo(data.supplierInvoiceNo || ''); setReverseCharge(data.reverseCharge || false);
         setCreatedBy(data.createdBy || 'DESIGNING SPACE');
         setItems(data.items || []);
         setStatus(data.status || 'Pending');
@@ -191,23 +201,26 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
 
   // Compute calculated sub-metrics for an item using standard helpers (Inclusive/Exclusive depending on entry type)
   const calculateItemTaxesAndTotals = (qtyStr: any, rateStr: any, rGst: number, pSupply: string, productName: string): Partial<InvoiceItem> => {
-    let customerStateCode = '29';
+    let customerStateCode = /^\d{2}$/.test(pSupply) ? pSupply : companyStateCode;
     const match = pSupply.match(/\((\d{2})\)/);
     if (match) customerStateCode = match[1];
 
     const prod = products.find(p => p.productName === productName);
     const unitCost = prod ? prod.unitCost || 0 : 0;
 
-    return calculateLineItem(
+    const result = calculateLineItem(
       qtyStr,
       rateStr,
-      rGst,
+      ['exempt','nil','non_gst','export_without_tax','sez_without_tax'].includes(gstSupplyType) ? 0 : rGst,
       isReceipt,
       isPurchaseOrder,
-      companyStateCode,
+      isPurchaseOrder && customerGstin ? customerGstin.slice(0, 2) : (gstProfiles.find(r => r.id === gstRegistrationId)?.gstin || settings.gstin || '29').slice(0,2),
       customerStateCode,
       unitCost
     );
+    if (/^(export|sez)/.test(gstSupplyType) && !gstSupplyType.endsWith('without_tax')) { result.igst = money2((result.cgst || 0) + (result.sgst || 0) + (result.igst || 0)); result.cgst = 0; result.sgst = 0; }
+    if (['exempt','nil','non_gst','export_without_tax','sez_without_tax'].includes(gstSupplyType)) result.gstRate = 0;
+    return result;
   };
 
   const handleUploadInvoice = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -506,7 +519,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
           '06': 'Haryana (06)',
           '32': 'Kerala (32)',
         };
-        if (gstinStateToPlaceOfSupply[prefix] && gstinStateToPlaceOfSupply[prefix] !== placeOfSupply) {
+        if (!isPurchaseOrder && !editInvoice && gstinStateToPlaceOfSupply[prefix] && gstinStateToPlaceOfSupply[prefix] !== placeOfSupply) {
           setPlaceOfSupply(gstinStateToPlaceOfSupply[prefix]);
         }
       }
@@ -517,18 +530,22 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
         }
       }
     }
-  }, [customerGstin, isReceipt, customerPan, placeOfSupply]);
+  }, [customerGstin, isReceipt, isPurchaseOrder]);
 
 
 
-  // Trigger global recount across items list when place o supply changes
+  // Opening a saved invoice must not silently recompute its historical values.
+  const previousTaxSettings = useRef(`${placeOfSupply}|${gstSupplyType}|${gstRegistrationId}|${isPurchaseOrder ? customerGstin.slice(0, 2) : ''}`);
   useEffect(() => {
+    const signature = `${placeOfSupply}|${gstSupplyType}|${gstRegistrationId}|${isPurchaseOrder ? customerGstin.slice(0, 2) : ''}`;
+    if (previousTaxSettings.current === signature) return;
+    previousTaxSettings.current = signature;
     const updated = items.map(item => {
       const calcs = calculateItemTaxesAndTotals(item.quantity, item.rate, item.gstRate, placeOfSupply, item.productName);
-      return { ...item, ...calcs } as InvoiceItem;
+      return { ...item, ...calcs, total: money2((calcs.total || 0) + (item.cess || 0)) } as InvoiceItem;
     });
     setItems(updated);
-  }, [placeOfSupply]);
+  }, [placeOfSupply, gstSupplyType, gstRegistrationId, isPurchaseOrder && customerGstin.slice(0,2)]);
 
   // Add Item to constructor list
   const handleAddItem = (productId: string = '') => {
@@ -582,7 +599,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
 
     // Live calculate
     const calcs = calculateItemTaxesAndTotals(target.quantity, target.rate, target.gstRate, placeOfSupply, target.productName);
-    list[index] = { ...target, ...calcs } as InvoiceItem;
+    list[index] = { ...target, ...calcs, total: money2((calcs.total || 0) + (target.cess || 0)) } as InvoiceItem;
     setItems(list);
   };
 
@@ -597,6 +614,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
     cgstTotal: rawCgst,
     sgstTotal: rawSgst,
     igstTotal: rawIgst,
+    cessTotal: rawCess,
     roundOff: calculatedRoundOff,
     grandTotal: roundedGrandTotal
   } = calculateGrandTotal(items, placeOfSupply);
@@ -727,12 +745,13 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
 
     setErrors([]);
 
-    // Map fields back to correct TypeScript types prior to saving
+    if (customerGstin && customerGstin !== editInvoice?.customerDetails.gstin && !validGSTIN(customerGstin)) { setErrors(['GSTIN format or checksum is invalid.']); return; }
+    // Preserve the same rounded values shown in the live form.
     const finalItems: InvoiceItem[] = items.map(item => {
       const quantity = Number(item.quantity) || 0;
       const rate = Number(item.rate) || 0;
       const gstRate = isReceipt ? 0 : (Number.isFinite(Number(item.gstRate)) ? Number(item.gstRate) : 18);
-      const isLocal = (placeOfSupply.match(/\((\d{2})\)/)?.[1] || companyStateCode) === companyStateCode;
+      const isLocal = (placeOfSupply.match(/\((\d{2})\)/)?.[1] || placeOfSupply || companyStateCode) === companyStateCode;
 
       let amount = 0;
       let totalGst = 0;
@@ -758,11 +777,12 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
         quantity,
         rate,
         gstRate,
-        amount,
-        cgst: !isReceipt && isLocal ? totalGst / 2 : 0,
-        sgst: !isReceipt && isLocal ? totalGst / 2 : 0,
-        igst: !isReceipt && !isLocal ? totalGst : 0,
-        total,
+        amount: item.amount,
+        cgst: item.cgst,
+        sgst: item.sgst,
+        igst: item.igst,
+        cess: item.cess || 0,
+        total: item.total,
       };
     });
 
@@ -790,11 +810,13 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
       items: finalItems,
       countryOfSupply,
       placeOfSupply,
+      gstSupplyType, gstRegistrationId, supplierInvoiceNo: supplierInvoiceNo.trim() || undefined, reverseCharge,
       createdBy,
       subtotal: rawSubtotal,
       cgstTotal: isReceipt ? 0 : rawCgst,
       sgstTotal: isReceipt ? 0 : rawSgst,
       igstTotal: isReceipt ? 0 : rawIgst,
+      cessTotal: isReceipt ? 0 : rawCess,
       roundOff: calculatedRoundOff,
       grandTotal: roundedGrandTotal,
       status,
@@ -1046,6 +1068,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
                   aria-label="Place of supply" value={placeOfSupply}
                   onChange={(e) => setPlaceOfSupply(e.target.value)}
                 >
+                  {!/[A-Za-z]/.test(placeOfSupply) && <option value={placeOfSupply}>State code {placeOfSupply}</option>}
                   {[
                     "Karnataka (29)",
                     "Maharashtra (27)",
@@ -1068,6 +1091,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
               </div>
             )}
 
+            {!isReceipt && <details className="md:col-span-3 card p-4"><summary className="text-xs font-semibold cursor-pointer">GST classification, supplier reference & cess</summary><div className="gst-form-grid mt-4"><label className="gst-field"><span>Supply classification</span><select aria-label="GST supply classification" value={gstSupplyType} onChange={e => setSupplyType(e.target.value)}>{['regular','export_with_tax','export_without_tax','sez_with_tax','sez_without_tax','exempt','nil','non_gst','deemed_export'].map(s => <option key={s} value={s}>{s.replace(/_/g,' ')}</option>)}</select></label><label className="gst-field"><span>GST registration</span><select aria-label="Invoice GST registration" value={gstRegistrationId} onChange={e => setRegistrationId(e.target.value)}>{gstProfiles.length ? gstProfiles.map(r => <option key={r.id} value={r.id}>{r.name} · {r.gstin}</option>) : <option value={gstRegistrationId}>{gstRegistrationId}</option>}</select></label>{isPurchaseOrder && <label className="gst-field"><span>Supplier invoice number</span><input value={supplierInvoiceNo} onChange={e => setSupplierNo(e.target.value)} /></label>}<label className="gst-check"><input type="checkbox" checked={reverseCharge} onChange={e => setReverseCharge(e.target.checked)} />Reverse-charge supply</label></div><p className="text-xs text-slate-500 mt-3">Cess is entered as an amount for each line below. ITC eligibility is reviewed separately in GST Management.</p>{items.map((item,index) => <label key={item.id} className="gst-field mt-3"><span>Cess amount · {item.productName || `Item ${index + 1}`}</span><input aria-label={`Cess amount item ${index + 1}`} type="number" step="0.01" min="0" value={item.cess || 0} onChange={e => handleUpdateItem(index,'cess',Number(e.target.value))} /></label>)}</details>}
             <div className="md:col-span-3">
               <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Client Postal Address *</label>
               <textarea
@@ -1464,7 +1488,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
                   <span className="font-mono font-medium text-slate-800">{formatCurrency(rawSubtotal)}</span>
                 </div>
                 
-                {placeOfSupply.toLowerCase().includes('karnataka') ? (
+                {rawIgst === 0 ? (
                   <>
                     <div className="flex justify-between text-xs text-slate-500">
                       <span>Central GST (CGST) Total:</span>
@@ -1484,6 +1508,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
               </>
             )}
 
+            {rawCess > 0 && <div className="flex justify-between text-xs text-slate-500"><span>Cess Total:</span><span className="font-mono text-slate-700">{formatCurrency(rawCess)}</span></div>}
             <div className="flex justify-between text-xs text-slate-500">
               <span>Adjustment Round-Off:</span>
               <span className="font-mono text-slate-700">{formatCurrency(calculatedRoundOff)}</span>
@@ -1520,8 +1545,3 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
     </div>
   );
 };
-
-
-
-
-

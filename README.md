@@ -1,6 +1,16 @@
 # Invozio
 
+Supplier purchasing/payables, timesheets, accountant review, the general ledger, branch permissions, workflow tasks, collections, replenishment, report scheduling, foreign corrections and enterprise identity are documented in [ENTERPRISE_FEATURES.md](ENTERPRISE_FEATURES.md).
+
+The premium workflows (projects, customer access, cash forecasts, approval rules, period locks, authenticator security, currency settlements and developer connections) are documented in [PREMIUM_FEATURES.md](PREMIUM_FEATURES.md).
+
 A React/Vite billing workspace with a persistent Node/Express API.
+
+The integrated **GST Management** module adds local purchase/sales document review, GSTR-2B reconciliation, decimal tax/ITC working, quarterly GSTR-1 and GSTR-3B reports, and protected filing snapshots. See [GST_MODULE.md](GST_MODULE.md) for the screens, routes, database migration, usage, tests and compliance limits. Portal JSON is disabled until an applicable official schema is bundled and validated; actual filing remains external.
+
+The **Billing & plan**, provider diagnostics and complete recovery tools are documented in [LAUNCH_GUIDE.md](LAUNCH_GUIDE.md), including local defaults, manual subscription renewal, safe restore commands and deployment checks.
+
+Production hardening, HTTPS/proxy setup, operator access, probes/metrics, session revocation, scheduled recovery and shutdown procedures are covered in [PRODUCTION_RUNBOOK.md](PRODUCTION_RUNBOOK.md).
 
 ## Run locally
 
@@ -15,8 +25,13 @@ Open http://127.0.0.1:3000. Select **Explore live demo** for an isolated sample 
 
 ## Implemented
 
+- Subscription trial and legacy-access migration, monthly/yearly quotes, separate platform checkout, verified capture/refund handling, renewal history and optional server-side plan enforcement.
+- Read-only provider diagnostics, private complete recovery bundles with original-document checksums, offline staged restore and a single-process storage lease.
+- Production CLI smoke checks, CI workflow and a non-root Docker deployment definition.
+
+
 - Responsive marketing site, pricing preview, working contact/privacy/service-information pages.
-- Dedicated `/pricing` page with monthly/yearly comparison and a shared price catalogue: Starter ₹249 monthly or ₹2,388/year; Business ₹499 monthly or ₹4,788/year; Enterprise by quotation. Annual equivalents are ₹199/₹399 per month. Amounts exclude any applicable GST. Plan choices carry into the signup summary without activating a subscription.
+- Dedicated `/pricing` page with monthly/yearly comparison and a shared price catalogue: Starter ₹249 monthly or ₹2,388/year; Business ₹499 monthly or ₹4,788/year; Enterprise by quotation. Annual equivalents are ₹199/₹399 per month. Amounts exclude any applicable GST. Plan choices carry into signup and a saved workspace preference; new accounts receive a 14-day trial. Separate provider checkout verifies capture before adding a paid term.
 - Tablet sidebar drawer, corrected sticky navigation, readable mobile metrics and horizontally scrollable tables; pricing cards adapt to desktop, tablet and mobile screens.
 - Workspace navigation, keyboard search (Ctrl/Cmd+K), recent searches, real activity notifications.
 - Saved onboarding progress, helpful empty states, revenue and receivables dashboards.
@@ -79,6 +94,8 @@ A production session cookie requires HTTPS. The local development server binds t
 
 ## Invoice templates
 
-Print studio includes Advanced GST and Signature layouts inspired by familiar billbook invoices, alongside the uploaded, Minimal and Professional formats. Choose a template, accent colour and paper size, then use Set as default to save it for the current workspace. Invoice detail also offers a temporary template selector for its preview and PDF. Advanced GST and Signature support A4/A5, HSN/rate tax summaries, split GST or IGST, saved invoice balances, own bank details and optional UPI QR codes. Thermal output uses the existing compact receipt layout.
+Print studio has 18 original layouts based on the publicly listed myBillBook theme categories: Advanced GST, Advanced GST (Tally), Stylish, Modern, Simple, Billbook, Luxury/Signature, Advanced GST A5 and Billbook A5; six seasonal designs (Diwali, Onam, Rakhi, Janmashtami, Eid-e-Milad and Ganesh Chaturthi); and the uploaded, Minimal and Professional formats. These are Invozio designs, not copies of account-only ThemeStore assets.
+
+Search and filter the gallery, preview your real invoice, choose an invoice-specific accent and toggle payment details, QR, notes, signature, footer and ornaments. Administrators can save the template, paper size, colour and display defaults per workspace. Preview and PDF rendering share the same registry; compact templates enforce A5, and thermal formats use the existing receipt layout. No provider or AI account is needed.
 
 The legacy Firebase client config is a placeholder in this repository; the current application uses the Node workspace API. Local data, environment configuration, generated PDFs and private backups are excluded from Git.

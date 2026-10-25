@@ -1,3 +1,4 @@
+import { invoiceTemplates, effectivePrintFormat } from '../shared/invoiceTemplates.ts';
 import { renderInvoiceDocument } from '../src/utils/invoiceDocument.ts';
 import { invoiceAmountInWords } from '../src/utils/invoiceFormatting.ts';
 import { referenceInvoice, referenceSettings } from './fixtures/referenceInvoice.ts';
@@ -147,7 +148,7 @@ test('business invoice themes preserve GST, net rates, HSN grouping and safe pay
     assert.ok(html.includes('₹68,750.00')); // Amount due comes from invoice totals, not item count.
     assert.ok(html.includes('<svg'));
     assert.ok(html.includes('Balance due'));
-    assert.ok(!renderInvoiceDocument({ ...referenceInvoice, status: 'Paid' }, settings).includes('<svg'));
+    assert.ok(!renderInvoiceDocument({ ...referenceInvoice, status: 'Paid' }, settings).includes('Scan to pay the outstanding amount'));
     const interstate = { ...referenceInvoice, cgstTotal: 0, sgstTotal: 0, igstTotal: 3750, items: referenceInvoice.items.map(i => ({ ...i, cgst: 0, sgst: 0, igst: 3750 })) };
     const interstateHTML = renderInvoiceDocument(interstate, settings);
     assert.ok(interstateHTML.includes('>IGST</th>'));
@@ -167,6 +168,63 @@ test('amount wording preserves paise and Indian lakh/crore grouping', () => {
   assert.equal(invoiceAmountInWords(0), 'Zero Rupees Only');
   assert.equal(invoiceAmountInWords(12345678.25), 'One Crore Twenty Three Lakh Forty Five Thousand Six Hundred Seventy Eight Rupees and Twenty Five Paise Only');
   assert.equal(invoiceAmountInWords(99.999), 'One Hundred Rupees Only');
+});
+
+test('every registered theme preserves financial data, safe content and the correct export paper', () => {
+  assert.equal(new Set(invoiceTemplates.map(t => t.id)).size, invoiceTemplates.length);
+  const sample = { ...referenceInvoice, notes: '<script>unsafe()</script>', customerDetails: { ...referenceInvoice.customerDetails, customerName: 'A & B <Company>' } };
+  for (const theme of invoiceTemplates) {
+    const settings = { ...referenceSettings, invoiceTemplate: theme.id, printFormat: 'a4' as const, invoiceThemeColor: '#246082' };
+    const html = renderInvoiceDocument(sample, settings);
+    assert.ok(html.includes('A &amp; B &lt;Company&gt;'), theme.id);
+    assert.ok(html.includes('78,750.00'), theme.id);
+    assert.ok(!html.includes('<script>unsafe()'), theme.id);
+    assert.equal(printDimensions(settings).pdf, theme.paper, theme.id);
+    if (theme.family !== 'legacy' && theme.family !== 'uploaded') {
+      assert.ok(html.includes(`family-${theme.family}`), theme.id);
+      assert.ok(html.includes('HSN / SAC tax summary'), theme.id);
+      assert.ok(html.includes(`@page{size:${theme.paper.toUpperCase()};`), theme.id);
+      const interstate = { ...sample, cgstTotal: 0, sgstTotal: 0, igstTotal: 3750, items: sample.items.map(i => ({ ...i, cgst: 0, sgst: 0, igst: 3750 })) };
+      const interstateHTML = renderInvoiceDocument(interstate, settings);
+      assert.ok(interstateHTML.includes('>IGST</th>'), theme.id);
+      assert.ok(!interstateHTML.includes('>CGST</th>'), theme.id);
+      const plain = renderInvoiceDocument(sample, { ...settings, invoicePrintConfig: { showNotes: false, showBankDetails: false, showCoverTheme: false, showSignature: false } });
+      assert.ok(!plain.includes(referenceSettings.accountNumber), theme.id);
+      assert.ok(!plain.includes('&lt;script&gt;unsafe()'), theme.id);
+      assert.ok(!plain.includes('<div class="bb-festive-ribbon">'), theme.id);
+      assert.ok(!plain.includes('Authorised signatory'), theme.id);
+    }
+    assert.equal(effectivePrintFormat({ ...settings, printFormat: 'thermal58' }), 'thermal58', theme.id);
+  }
+  const a = renderInvoiceDocument(referenceInvoice, { ...referenceSettings, invoiceTemplate: 'gst-tally' });
+  const b = renderInvoiceDocument(referenceInvoice, { ...referenceSettings, invoiceTemplate: 'billbook' });
+  assert.notEqual(a, b);
+});
+
+test('invoice theme defaults validate, persist per workspace, and reach the secure client renderer', async () => {
+  const login = await request('/auth/login', 'POST', { email: a.email, password: 'test-password-123' });
+  assert.equal(login.status, 200);
+  const cookie = login.cookie;
+  for (const theme of invoiceTemplates) {
+    const saved = await put('organisations', { id: a.assignedOrgId, invoiceTemplate: theme.id, printFormat: 'a4', invoiceThemeColor: '#246082', invoicePrintConfig: { showNotes: false, showUpiQr: false } }, cookie);
+    assert.equal(saved.status, 200, theme.id);
+    const snapshot = await request('/workspace', 'GET', undefined, cookie);
+    assert.equal(snapshot.data.data.organisations[0].invoiceTemplate, theme.id);
+    assert.equal(snapshot.data.data.organisations[0].printFormat, theme.paper);
+    assert.equal(snapshot.data.data.organisations[0].invoicePrintConfig.showNotes, false);
+  }
+  assert.equal((await put('organisations', { id: a.assignedOrgId, invoiceTemplate: 'unknown-template' }, cookie)).status, 400);
+  assert.equal((await put('organisations', { id: a.assignedOrgId, invoiceThemeColor: 'red; background:url(unsafe)' }, cookie)).status, 400);
+  assert.equal((await put('organisations', { id: a.assignedOrgId, invoicePrintConfig: { showNotes: 'false' } }, cookie)).status, 400);
+  await put('organisations', { id: a.assignedOrgId, invoiceTemplate: 'billbook-a5', invoicePrintConfig: { showNotes: false } }, cookie);
+  const link = await request('/invoices/invoice-a/portal-link', 'POST', {}, cookie);
+  assert.equal(link.status, 200);
+  const portal = await request(`/portal/${link.data.path.split('=')[1]}`);
+  assert.equal(portal.data.settings.invoiceTemplate, 'billbook-a5');
+  assert.equal(portal.data.settings.printFormat, 'a5');
+  assert.equal(portal.data.settings.invoiceThemeColor, '#246082');
+  assert.equal(portal.data.settings.invoicePrintConfig.showNotes, false);
+  await put('organisations', { id: a.assignedOrgId, invoiceTemplate: 'modern', printFormat: 'a4', invoicePrintConfig: {} }, cookie);
 });
 
 test('secure client PDF receives only its own business payment and signature details', async () => {

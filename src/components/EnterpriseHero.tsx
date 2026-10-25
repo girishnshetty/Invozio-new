@@ -92,7 +92,7 @@ export function EnterpriseHero({ onNavigate, onDemo, busy, error }: Navigation &
     </section>
     <div className="enterprise-facts" aria-label="Invozio product capabilities">
       <div><strong>One workspace</strong><span>From invoice creation to collection</span></div>
-      <div><strong>5 invoice styles</strong><span>With your business branding</span></div>
+      <div><strong>18 invoice styles</strong><span>With your business branding</span></div>
       <div><strong>4 team roles</strong><span>Access that fits your team</span></div>
       <div><strong>7-day links</strong><span>Expiring client document access</span></div>
     </div>

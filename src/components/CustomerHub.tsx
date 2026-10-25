@@ -8,7 +8,7 @@ import { Dialog, Empty, Pill } from './StudioUI';
 
 export function CustomerHub({ user, selectInvoice }: { user: User; selectInvoice: (invoice: Invoice) => void }) {
   const customers = SaaSStore.getCustomers('all'); const invoices = SaaSStore.getInvoices('all'); const credits = SaaSStore.getRows('credit_notes');
-  const manager = ['org_admin', 'super_admin', 'manager'].includes(user.role); const editable = user.role !== 'viewer'; const ledgerVisible = user.role !== 'staff';
+  const manager = ['org_admin', 'super_admin', 'manager'].includes(user.role); const editable = !['viewer','accountant'].includes(user.role); const ledgerVisible = user.role !== 'staff';
   const [query, setQuery] = useState(''); const [chosen, setChosen] = useState(''); const [form, setForm] = useState<any>(null); const [busy, setBusy] = useState(false); const [from, setFrom] = useState(''); const [to, setTo] = useState(today()); const [tab, setTab] = useState('ledger');
   const customer = customers.find(c => c.id === chosen); const sales = invoices.filter(i => saleDocument(i) && postedDocument(i));
   const customerSales = (c: Customer) => sales.filter(i => i.customerId === c.id);

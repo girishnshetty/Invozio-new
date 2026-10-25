@@ -73,14 +73,14 @@ export function commerceRouter(context: Context) {
         serialNumbers = request.serialNumbers;
         if (!Array.isArray(serialNumbers) || serialNumbers.length !== quantity || new Set(serialNumbers).size !== serialNumbers.length || serialNumbers.some(n => !item.serialNumbers.includes(n) || returnedSerials.includes(n))) fail(400, 'Select exactly the original serials being returned, excluding earlier returns.');
       }
-      return { ...item, itemId: item.id, quantity, serialNumbers, amount: cash(item.amount * fraction), cgst: cash(item.cgst * fraction), sgst: cash(item.sgst * fraction), igst: cash(item.igst * fraction), total: cash(item.total * fraction) };
+      return { ...item, itemId: item.id, quantity, serialNumbers, amount: cash(item.amount * fraction), cgst: cash(item.cgst * fraction), sgst: cash(item.sgst * fraction), igst: cash(item.igst * fraction), cess: cash((item.cess || 0) * fraction), total: cash(item.total * fraction) };
     });
     if (!items.length) fail(400, 'Choose at least one item to credit.');
     const remaining = cash(invoice.grandTotal - previous.reduce((sum, n) => sum + n.total, 0));
     const total = Math.min(remaining, cash(items.reduce((sum, i) => sum + i.total, 0)));
     if (total <= 0) fail(409, 'This invoice is already fully credited.');
     const sequence = db.credit_notes.filter(n => n.orgId === invoice.orgId).length + 1;
-    const note = { id: id(), orgId: invoice.orgId, invoiceId: invoice.id, customerId: invoice.customerId, number: `CN/${new Date().getFullYear()}/${String(sequence).padStart(4, '0')}`, date, reason, restock: !!req.body.restock, items, subtotal: cash(items.reduce((s, i) => s + i.amount, 0)), cgstTotal: cash(items.reduce((s, i) => s + i.cgst, 0)), sgstTotal: cash(items.reduce((s, i) => s + i.sgst, 0)), igstTotal: cash(items.reduce((s, i) => s + i.igst, 0)), total, createdAt: now(), createdBy: req.user.name };
+    const note = { id: id(), orgId: invoice.orgId, invoiceId: invoice.id, customerId: invoice.customerId, number: `CN/${new Date().getFullYear()}/${String(sequence).padStart(4, '0')}`, date, reason, restock: !!req.body.restock, items, subtotal: cash(items.reduce((s, i) => s + i.amount, 0)), cgstTotal: cash(items.reduce((s, i) => s + i.cgst, 0)), sgstTotal: cash(items.reduce((s, i) => s + i.sgst, 0)), igstTotal: cash(items.reduce((s, i) => s + i.igst, 0)), cessTotal: cash(items.reduce((s, i) => s + (i.cess || 0), 0)), total, roundOff: cash(total - items.reduce((sum, item) => sum + item.amount + item.cgst + item.sgst + item.igst + (item.cess || 0), 0)), createdAt: now(), createdBy: req.user.name };
     db.credit_notes.unshift(note); invoice.creditAmount = cash(previous.reduce((sum, n) => sum + n.total, 0) + total);
     event(invoice, 'credit_note', `${note.number}: ${reason}`, req.user.name); audit(req.user, `Issued credit note ${note.number} for ${invoice.invoiceNo}`); persist(); res.status(201).json(note);
   }));

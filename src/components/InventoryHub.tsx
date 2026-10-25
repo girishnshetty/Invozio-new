@@ -7,7 +7,7 @@ import { Dialog, Empty, Pill } from './StudioUI';
 
 export function InventoryHub({ user }: { user: User }) {
   const products = SaaSStore.getProducts('all'); const inventory = SaaSStore.getRows('inventory');
-  const manager = ['org_admin', 'super_admin', 'manager'].includes(user.role); const editable = user.role !== 'viewer';
+  const manager = ['org_admin', 'super_admin', 'manager'].includes(user.role); const editable = !['viewer','accountant'].includes(user.role);
   const quantity = (p: Product) => inventory.find(i => i.productId === p.id)?.quantity || 0;
   const [query, setQuery] = useState(''); const [filter, setFilter] = useState('all'); const [form, setForm] = useState<any>(null); const [busy, setBusy] = useState(false);
   const [adjust, setAdjust] = useState<Product | null>(null); const [delta, setDelta] = useState(''); const [reason, setReason] = useState(''); const [date, setDate] = useState(today()); const [history, setHistory] = useState<any>(null);

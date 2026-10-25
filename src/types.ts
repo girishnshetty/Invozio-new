@@ -4,13 +4,15 @@
  */
 
 import type { InvoiceTemplate } from './utils/invoiceTemplates';
-export type UserRole = 'super_admin' | 'org_admin' | 'manager' | 'staff' | 'viewer';
+export type UserRole = 'super_admin' | 'org_admin' | 'manager' | 'staff' | 'viewer' | 'accountant';
 
 export interface CompanySettings {
   printFormat?: 'a4' | 'a5' | 'thermal80' | 'thermal58';
   id?: string;
   plan?: 'basic' | 'advanced' | 'enterprise';
   brandColor?: string;
+  invoiceThemeColor?: string;
+  invoicePrintConfig?: Partial<PrintConfig>;
   customFields?: string;
   defaultNotes?: string;
   reminders?: { enabled: boolean; days: number[]; subject: string; body: string };
@@ -42,6 +44,8 @@ export interface CompanySettings {
 
 export interface Organisation {
   brandColor?: string;
+  invoiceThemeColor?: string;
+  invoicePrintConfig?: Partial<PrintConfig>;
   invoiceTemplate?: InvoiceTemplate;
   customFields?: string;
   defaultNotes?: string;
@@ -124,6 +128,7 @@ export interface Product {
 }
 
 export interface InvoiceItem {
+  cess?: number;
   warehouseId?: string;
   batchId?: string;
   serialNumbers?: string[];
@@ -147,6 +152,12 @@ export interface InvoiceItem {
 export type InvoiceStatus = 'Paid' | 'Pending' | 'Partially Paid' | 'Cancelled';
 
 export interface Invoice {
+  gstRegistrationId?: string;
+  gstIssuerGSTIN?: string;
+  gstSupplyType?: string;
+  supplierInvoiceNo?: string;
+  reverseCharge?: boolean;
+  cessTotal?: number;
   refundedAmount?: number;
   offlineLocal?: boolean;
   offlineDraft?: boolean;
@@ -188,6 +199,9 @@ export interface Invoice {
   type?: 'invoice' | 'receipt' | 'purchase_order' | 'proforma' | 'credit_note';
   notes?: string;
   attachmentUrl?: string; // Stored base64 copy of uploaded invoice source
+  projectId?: string;
+  milestoneId?: string;
+  fx?: {currency:string;exchangeRate:number;foreignTotal:number;baseCurrency:string;rateDate:string};
 }
 
 export type ExpenseCategory = 'Software' | 'Travel' | 'Office Supplies' | 'Marketing' | 'Utilities' | 'Salaries' | 'Other';

@@ -191,7 +191,7 @@ export const OrgUserManager: React.FC<OrgUserManagerProps> = ({ currentUser, onR
             <option value="org_admin">Org Admin</option>
             <option value="manager">Manager</option>
             <option value="staff">Staff</option>
-            <option value="viewer">Viewer</option>
+            <option value="accountant">Accountant (Review & ledger)</option><option value="viewer">Viewer</option>
           </select>
           <select 
             value={statusFilter}
@@ -376,7 +376,7 @@ export const OrgUserManager: React.FC<OrgUserManagerProps> = ({ currentUser, onR
                   <option value="org_admin">Organization Admin (Full Access)</option>
                   <option value="manager">Manager (Create/Edit, Reports)</option>
                   <option value="staff">Staff / Executive (Create basic entries)</option>
-                  <option value="viewer">Viewer (Read-Only access)</option>
+                  <option value="accountant">Accountant (Review & ledger)</option><option value="viewer">Viewer (Read-Only access)</option>
                 </select>
               </div>
 

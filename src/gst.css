@@ -1,0 +1,463 @@
+.gst-workspace {
+  min-width: 0;
+}
+.gst-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.gst-actions .btn {
+  white-space: normal;
+}
+.gst-panel {
+  padding: 24px;
+  min-width: 0;
+}
+.gst-panel h2 {
+  font-size: 18px;
+  margin: 0 0 12px;
+}
+.gst-panel h3 {
+  font-size: 15px;
+  margin: 22px 0 10px;
+}
+.gst-panel p {
+  font-size: 13px;
+  line-height: 1.7;
+}
+.gst-filters {
+  padding: 18px 22px;
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr 1.3fr;
+  gap: 14px;
+  align-items: end;
+}
+.gst-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+}
+.gst-field input,
+.gst-field select,
+.gst-field textarea,
+.gst-search input,
+.gst-form textarea {
+  border: 1px solid var(--line, #e1e5eb);
+  border-radius: 9px;
+  background: var(--surface, #fff);
+  color: var(--text, #172b45);
+  padding: 10px 12px;
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+}
+.gst-field textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+.gst-field input:focus,
+.gst-field select:focus,
+.gst-field textarea:focus {
+  outline: 2px solid #7575e4;
+  outline-offset: 2px;
+}
+.gst-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+.gst-metric {
+  display: flex;
+  flex-direction: column;
+  padding: 21px;
+  gap: 12px;
+}
+.gst-metric > span {
+  font-size: 12px;
+  color: var(--muted, #69768c);
+  line-height: 1.4;
+}
+.gst-metric > strong {
+  font-size: clamp(18px, 1.7vw, 27px);
+  letter-spacing: -0.7px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.gst-metric > small {
+  font-size: 10px;
+  color: var(--muted, #69768c);
+}
+.gst-metric.gst-highlight {
+  background: #193657;
+  color: #fff;
+}
+.gst-highlight > span,
+.gst-highlight > small {
+  color: #c6d6ed;
+}
+.gst-two {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 20px;
+  min-width: 0;
+}
+.gst-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.gst-section-head h2,
+.gst-section-head h3 {
+  margin: 0;
+}
+.gst-section-head > div:first-child {
+  flex: 1;
+  min-width: 160px;
+}
+.gst-section-head p {
+  margin-bottom: 0;
+}
+.gst-chart {
+  display: grid;
+  gap: 18px;
+  margin-top: 24px;
+}
+.gst-chart > div {
+  display: grid;
+  grid-template-columns: 65px 1fr;
+  gap: 12px;
+  align-items: start;
+  font-size: 11px;
+}
+.gst-chart small {
+  display: block;
+  font-size: 10px;
+  color: var(--muted, #69768c);
+  margin: 3px 0 8px;
+}
+.gst-bar {
+  height: 13px;
+  background: #6059d9;
+  border-radius: 4px;
+}
+.gst-bar.purchase {
+  background: #63b2a9;
+}
+.gst-balance {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 17px 0;
+  font-size: 13px;
+}
+.gst-workspace .studio-table td {
+  font-size: 12px;
+  vertical-align: top;
+}
+.gst-workspace .studio-table td small {
+  display: block;
+  color: var(--muted, #69768c);
+  font-size: 10px;
+  line-height: 1.6;
+  margin-top: 4px;
+  white-space: normal;
+  max-width: 300px;
+}
+.gst-workspace .studio-table th {
+  white-space: nowrap;
+}
+.gst-utilisation {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gst-utilisation > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 12px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f4f6fb;
+}
+.gst-issues {
+  font-size: 12px;
+  line-height: 1.8;
+  padding-left: 18px;
+  max-height: 280px;
+  overflow: auto;
+  color: #8a4b14;
+}
+.gst-section-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.gst-section-grid > details {
+  border: 1px solid var(--line, #e1e5eb);
+  border-radius: 9px;
+  padding: 13px;
+  min-width: 0;
+}
+.gst-workspace summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 0;
+}
+.gst-section-grid summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.gst-form {
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
+  padding: 20px 24px;
+  min-width: 0;
+}
+.gst-panel > .gst-form {
+  padding: 10px 0;
+}
+.gst-form .gst-form {
+  padding: 0;
+}
+.gst-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.gst-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.gst-check input {
+  flex: none;
+  margin-top: 3px;
+  width: 15px;
+  height: 15px;
+  accent-color: #635bff;
+}
+.gst-checks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.gst-upload-line {
+  display: flex;
+  align-items: center;
+  gap: 17px;
+  padding: 25px 20px;
+  margin: 22px 0;
+  background: #f6f7fc;
+  border: 1px dashed #c4cae0;
+  border-radius: 12px;
+}
+.gst-upload-line > div {
+  flex: 1;
+}
+.gst-upload-line strong {
+  font-size: 13px;
+}
+.gst-upload-line small {
+  display: block;
+  font-size: 11px;
+  color: #69768c;
+  margin-top: 7px;
+}
+.gst-upload-line input[type='file'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(100%);
+  overflow: hidden;
+}
+.gst-upload-line label:focus-within {
+  outline: 2px solid #635bff;
+  outline-offset: 3px;
+}
+.gst-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #e1e5eb);
+  border-radius: 10px;
+  padding: 0 14px;
+  max-width: 560px;
+}
+.gst-search input {
+  border: 0;
+  background: transparent;
+  padding-left: 0;
+}
+.gst-history-row {
+  display: flex;
+  width: 100%;
+  text-align: left;
+  align-items: center;
+  gap: 15px;
+  padding: 17px 0;
+  border: 0;
+  border-top: 1px solid #e8ebf2;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.gst-history-row > span:first-of-type {
+  flex: 1;
+  font-size: 13px;
+}
+.gst-history-row small {
+  display: block;
+  font-size: 11px;
+  color: #69768c;
+  margin-top: 6px;
+}
+.gst-audit {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 14px 0;
+  border-bottom: 1px solid #e8ebf2;
+  font-size: 12px;
+}
+.gst-audit small {
+  font-size: 10px;
+  color: #69768c;
+}
+.gst-return-metrics {
+  display: flex;
+  gap: 25px;
+  flex-wrap: wrap;
+  padding: 18px;
+  background: #f3f5fb;
+  border-radius: 10px;
+}
+.gst-return-metrics > span {
+  font-size: 11px;
+  flex: 1;
+  min-width: 110px;
+}
+.gst-return-metrics strong {
+  display: block;
+  font-size: 20px;
+  color: #193657;
+  margin-top: 7px;
+}
+.gst-hash {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 9px;
+  color: #69768c;
+}
+.gst-extracted {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 260px;
+  font-size: 11px;
+  background: #f3f5fb;
+  padding: 12px;
+}
+.gst-json {
+  font-family: monospace !important;
+  min-height: 120px;
+}
+.gst-calculator-result {
+  margin-top: 20px;
+}
+.gst-workspace .notice.error {
+  background: #fff0f0;
+  color: #9d2424;
+  border-color: #f0bcbc;
+}
+.gst-workspace .studio-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.gst-workspace .btn:disabled {
+  cursor: not-allowed;
+}
+@media (max-width: 1200px) {
+  .gst-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .gst-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .gst-two {
+    grid-template-columns: 1fr;
+  }
+  .gst-panel {
+    padding: 19px;
+  }
+}
+@media (max-width: 640px) {
+  .gst-metrics {
+    gap: 10px;
+  }
+  .gst-metric {
+    padding: 16px 12px;
+  }
+  .gst-metric > strong {
+    font-size: 20px;
+  }
+  .gst-filters {
+    padding: 16px;
+    grid-template-columns: 1fr 1fr;
+  }
+  .gst-filters > .gst-field:first-child {
+    grid-column: 1/-1;
+  }
+  .gst-form-grid,
+  .gst-checks,
+  .gst-section-grid {
+    grid-template-columns: 1fr;
+  }
+  .gst-form {
+    padding: 18px 16px;
+  }
+  .gst-upload-line {
+    flex-wrap: wrap;
+    padding: 17px;
+  }
+  .gst-upload-line > div {
+    min-width: 180px;
+  }
+  .gst-upload-line > .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .gst-actions {
+    gap: 8px;
+  }
+  .gst-actions .btn {
+    font-size: 11px;
+  }
+  .gst-section-head {
+    align-items: flex-start;
+  }
+  .gst-panel {
+    padding: 17px;
+  }
+  .gst-return-metrics {
+    gap: 16px;
+  }
+  .gst-workspace .page-heading h1 {
+    font-size: 27px;
+  }
+}

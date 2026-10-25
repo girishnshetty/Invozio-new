@@ -7,6 +7,7 @@ import React, { useState, useEffect } from 'react';
 import { CompanySettings } from '../types';
 import { Save, Upload, Check, Trash2, Building, ShieldCheck, Download, Database } from 'lucide-react';
 import { SaaSStore } from '../utils/saasStore';
+import { invoiceTemplates } from '../utils/invoiceTemplates';
 
 interface SettingsViewProps {
   settings: CompanySettings;
@@ -371,9 +372,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               value={invoiceTemplate}
               onChange={(e) => setInvoiceTemplate(e.target.value as CompanySettings['invoiceTemplate'])}
             >
-              <option value="advanced-gst">Advanced GST</option><option value="luxury">Signature</option><option value="modern">Uploaded format</option>
-              <option value="minimal">Minimal</option>
-              <option value="professional">Professional</option>
+              {invoiceTemplates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
           </div>
         </div>

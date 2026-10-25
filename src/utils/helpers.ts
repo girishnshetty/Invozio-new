@@ -220,7 +220,7 @@ export function calculateLineItem(
 
     if (isLocal) {
       cgst = Number((totalGst / 2).toFixed(2));
-      sgst = Number((totalGst / 2).toFixed(2));
+      sgst = Number((totalGst - cgst).toFixed(2));
     } else {
       igst = totalGst;
     }
@@ -233,7 +233,7 @@ export function calculateLineItem(
 
     if (isLocal) {
       cgst = Number((totalGst / 2).toFixed(2));
-      sgst = Number((totalGst / 2).toFixed(2));
+      sgst = Number((totalGst - cgst).toFixed(2));
     } else {
       igst = totalGst;
     }
@@ -251,20 +251,23 @@ export function calculateGrandTotal(items: InvoiceItem[], placeOfSupply: string 
   let cgstTotal = 0;
   let sgstTotal = 0;
   let igstTotal = 0;
+  let cessTotal = 0;
 
   for (const item of items) {
     subtotal += item.amount || 0;
     cgstTotal += item.cgst || 0;
     sgstTotal += item.sgst || 0;
     igstTotal += item.igst || 0;
+    cessTotal += item.cess || 0;
   }
 
   subtotal = Number(subtotal.toFixed(2));
   cgstTotal = Number(cgstTotal.toFixed(2));
   sgstTotal = Number(sgstTotal.toFixed(2));
   igstTotal = Number(igstTotal.toFixed(2));
+  cessTotal = Number(cessTotal.toFixed(2));
 
-  const rawGrandTotal = Number((subtotal + cgstTotal + sgstTotal + igstTotal).toFixed(2));
+  const rawGrandTotal = Number((subtotal + cgstTotal + sgstTotal + igstTotal + cessTotal).toFixed(2));
   const grandTotal = Math.round(rawGrandTotal);
   const roundOff = Number((grandTotal - rawGrandTotal).toFixed(2));
 
@@ -273,6 +276,7 @@ export function calculateGrandTotal(items: InvoiceItem[], placeOfSupply: string 
     cgstTotal,
     sgstTotal,
     igstTotal,
+    cessTotal,
     roundOff,
     grandTotal
   };
@@ -302,6 +306,7 @@ export function downloadInvoiceHTML(invoice: Invoice, settings: CompanySettings,
 }
 
 export async function downloadInvoicePDF(invoice: Invoice, settings: CompanySettings, printConfig?: PrintConfig) {
+  if(invoice.fx)settings={...settings,printFormat:'a4',invoiceTemplate:'modern'};
   const html2pdf = (await import('html2pdf.js')).default;
   const htmlString = generateInvoiceHTMLString(invoice, settings, true, printConfig);
   const element = document.createElement('div');
