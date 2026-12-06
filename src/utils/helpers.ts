@@ -306,6 +306,10 @@ export function downloadInvoiceHTML(invoice: Invoice, settings: CompanySettings,
 }
 
 export async function downloadInvoicePDF(invoice: Invoice, settings: CompanySettings, printConfig?: PrintConfig) {
+  if (!invoice.type || invoice.type === 'invoice') {
+    const { exportInvoiceCopies, invoiceCopyPreference } = await import('./invoiceCopies');
+    return exportInvoiceCopies(invoice, settings, invoiceCopyPreference(settings.invoiceCopies), 'download', printConfig);
+  }
   if(invoice.fx)settings={...settings,printFormat:'a4',invoiceTemplate:'modern'};
   const html2pdf = (await import('html2pdf.js')).default;
   const htmlString = generateInvoiceHTMLString(invoice, settings, true, printConfig);

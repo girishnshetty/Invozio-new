@@ -414,7 +414,8 @@ export function gstRouter(ctx: ExpansionContext & { dataDir: string }) {
     running = true;
     job.status = 'Processing';
     persist();
-    const built = process.argv[1]?.endsWith('.cjs'),
+    const built = process.argv[1]?.endsWith('.cjs') ||
+      (process.env.NODE_ENV === 'test' && process.env.INVOZIO_TEST_COMPILED_WORKER === 'true'),
       workerPath = path.resolve(
         built ? 'dist/gst-worker.cjs' : 'api/gst/worker.ts',
       );

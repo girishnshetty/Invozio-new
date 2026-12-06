@@ -27,8 +27,10 @@ import {enterpriseService} from './enterprise';
 import {enterpriseAuth} from './enterpriseAuth';
 import {enterpriseCollections,branchOf,branchAccess,restrictedBranches,visibleBranch,selectedBranch,needsAutomationApproval} from '../shared/enterprise';
 import { premiumCollections,openPeriod,approvalPolicy,approvalStep,decimalMoney,validDate } from '../shared/premium';
-dotenv.config({ path: '.env.local', quiet: true });
-dotenv.config({ quiet: true });
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config({ path: '.env.local', quiet: true });
+  dotenv.config({ quiet: true });
+}
 
 type Row = Record<string, any>;
 type Database = Record<string, Row[]>;
@@ -36,7 +38,7 @@ const tables = ['organisations', 'users', 'customers', 'products', 'invoices', '
 const dataDir = process.env.INVOZIO_DATA_DIR || path.resolve('.data');
 export const workspaceStorage = new WorkspaceStorage(dataDir, process.env.INVOZIO_STORAGE);
 const db: Database = workspaceStorage.load();
-tables.push('integration_checks',...premiumCollections,...enterpriseCollections);
+tables.push('invoice_number_history','integration_checks',...premiumCollections,...enterpriseCollections);
 for (const table of tables) db[table] ||= [];
 const gstMigrationNeeded = migrateGSTCollections(db, new Date().toISOString());
 const billingMigrationNeeded = initializeBilling(db, new Date().toISOString());
@@ -67,7 +69,20 @@ const editor = (user: Row) => !['viewer','accountant'].includes(user.role);
 const manager = (user: Row) => ['org_admin', 'super_admin', 'manager'].includes(user.role);
 const orgOf = (user: Row) => db.organisations.find(o => o.id === user.assignedOrgId);
 const own = (row: Row, user: Row) => row.orgId === user.assignedOrgId;
-const invoiceOf = (invoiceId: string, user: Row) => { const invoice = db.invoices.find(i => i.id === invoiceId && visibleBranch(db,user,i) && (user.role !== 'staff' || i.createdBy === user.name)); if (!invoice) fail(404, 'Invoice not found.'); return invoice; };
+function canAccessAuthor(invoice: Row, user: Row) {
+  if (user.role !== 'staff') return true;
+  if (invoice.createdById) return invoice.createdById === user.id;
+  // Older invoices only stored a display name. Ambiguous ones require manager review.
+  const matches = db.users.filter(u => u.assignedOrgId === invoice.orgId && u.name === invoice.createdBy && u.createdAt && u.createdAt <= invoice.createdAt);
+  return matches.length === 1 && matches[0].id === user.id;
+}
+
+function revokeAccountAccess(userId: string) {
+  db.sessions = db.sessions.filter(session => session.userId !== userId);
+  db.reset_tokens = db.reset_tokens.filter(token => token.userId !== userId);
+}
+
+const invoiceOf = (invoiceId: string, user: Row) => { const invoice = db.invoices.find(i => i.id === invoiceId && visibleBranch(db,user,i) && canAccessAuthor(i, user)); if (!invoice) fail(404, 'Invoice not found.'); return invoice; };
 const balance = invoiceDue;
 if (seedHistoricalReceipts(db, id, now)) persist();
 function paymentConfig(orgId: string): Row | null {
@@ -89,11 +104,21 @@ const openSession = (res: any, user: Row,authInfo:Row={}) => {
   res.cookie('invozio_session', token, { httpOnly: true, sameSite: 'strict', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 12 * 3600_000 }); persist();
 };
 const defaults = (name: string, email: string) => ({ id: id(), name, email, gstin: '', pan: '', address: '', phone: '', accountName: '', accountNumber: '', ifsc: '', accountType: 'Current', bankName: '', upiId: '', invoicePrefix: 'INV', receiptPrefix: 'REC', purchaseOrderPrefix: 'PUR', financialYear: fiscalYear(), isActive: true, plan: 'advanced', brandColor: '#635bff', invoiceTemplate: 'modern', reminders: { enabled: false, days: [1, 3, 7], subject: 'Payment reminder: {invoice}', body: 'Hi {customer}, your invoice {invoice} has an outstanding balance of {balance}. Please review your invoice here: {link}' } });
-function fiscalYear() { const date = new Date(); const year = date.getMonth() < 3 ? date.getFullYear() - 1 : date.getFullYear(); return `${year}-${String(year + 1).slice(2)}`; }
-function nextNumber(org: Row, prefix = org.invoicePrefix || 'INV') {
-  const start = `${prefix}/${org.financialYear || fiscalYear()}/`;
-  const seq = db.invoices.filter(i => i.orgId === org.id && i.invoiceNo.startsWith(start)).reduce((max, i) => Math.max(max, Number(i.invoiceNo.split('/').pop()) || 0), 0) + 1;
-  return `${start}${String(seq).padStart(3, '0')}`;
+function fiscalYear(date = businessDate()) {
+  const year = Number(date.slice(0, 4)) - (Number(date.slice(5, 7)) < 4 ? 1 : 0);
+  return `${year}-${String(year + 1).slice(2)}`;
+}
+function nextNumber(org: Row, prefix = org.invoicePrefix || 'INV', year = org.financialYear || fiscalYear()) {
+  const start = `${prefix}/${year}/`.toUpperCase();
+  const highest = [...db.invoices, ...db.invoice_number_history].reduce((max, row) => {
+    if (row.orgId !== org.id || !String(row.invoiceNo).toUpperCase().startsWith(start)) return max;
+    return Math.max(max, Number(row.invoiceNo.slice(start.length)) || 0);
+  }, 0);
+  return `${prefix}/${year}/${String(highest + 1).padStart(3, '0')}`;
+}
+function rememberInvoiceNumber(invoice: Row) {
+  if (!invoice.invoiceNo) return;
+  db.invoice_number_history.push({ id: id(), orgId: invoice.orgId, invoiceNo: invoice.invoiceNo });
 }
 function demoWorkspace() {
   // The demo is a disposable, separate tenant. No real business information is seeded.
@@ -269,15 +294,15 @@ workspaceRouter.post('/operations/backup', route((req, res) => { if (!admin(req.
 workspaceRouter.get('/workspace', route((req, res) => {
   const user = req.user; const data: Row = {};
   if(orgOf(user)?.mfaRequired&&!user.mfaEnabled)return res.json({user:publicUser(user),data:{organisations:[safeOrg(orgOf(user))],users:[publicUser(user)],invoices:[],customers:[],products:[],expenses:[]},integrations:{},enrollmentRequired:true});
-  const allowedInvoices = new Set(db.invoices.filter(i => visibleBranch(db,user,i) && (user.role !== 'staff' || i.createdBy === user.name)).map(i => i.id));
-  for (const table of ['customers', 'products', 'invoices', 'expenses', 'audit_logs', 'events', 'recurring', 'messages']) data[table] = db[table].filter(r => own(r, user) && (!['invoices','expenses'].includes(table)||visibleBranch(db,user,r)) && (!['events','messages'].includes(table)||allowedInvoices.has(r.invoiceId)) && (table !== 'audit_logs' || admin(user)) && (user.role !== 'staff' || !['invoices', 'events', 'messages'].includes(table) || allowedInvoices.has(table === 'invoices' ? r.id : r.invoiceId)));
+  const allowedInvoices = new Set(db.invoices.filter(i => visibleBranch(db,user,i) && canAccessAuthor(i, user)).map(i => i.id));
+  for (const table of ['customers', 'products', 'invoices', 'expenses', 'audit_logs', 'events', 'recurring', 'messages']) data[table] = db[table].filter(r => own(r, user) && (!['invoices','expenses'].includes(table)||visibleBranch(db,user,r)) && (!['events','messages','recurring'].includes(table)||allowedInvoices.has(r.invoiceId)) && (table !== 'audit_logs' || admin(user)) && (user.role !== 'staff' || !['invoices', 'events', 'messages'].includes(table) || allowedInvoices.has(table === 'invoices' ? r.id : r.invoiceId)));
   data.users = admin(user) ? db.users.filter(u => u.assignedOrgId === user.assignedOrgId).map(publicUser) : [publicUser(user)];
   data.inventory = inventorySnapshot(db, user.assignedOrgId);
   const stock = warehouseSnapshot(db, user.assignedOrgId);
   if(restrictedBranches(db,user)||user.currentBranchId&&user.currentBranchId!=='*'){const allowed=new Set(['main',...db.branches.filter(b=>b.orgId===user.assignedOrgId).map(b=>b.id)].filter(bid=>branchAccess(db,user,bid)&&(!user.currentBranchId||user.currentBranchId==='*'||bid===user.currentBranchId)).map(bid=>bid==='main'?'main':db.branches.find(b=>b.id===bid)?.warehouseId));stock.locations=stock.locations.filter(w=>allowed.has(w.id));stock.stock=stock.stock.filter(w=>allowed.has(w.warehouseId)).map(w=>({...w,totalQuantity:undefined}));stock.batches=stock.batches.map(b=>({...b,locations:b.locations.filter((w:Row)=>allowed.has(w.warehouseId)),quantity:b.locations.filter((w:Row)=>allowed.has(w.warehouseId)).reduce((s:number,w:Row)=>s+w.quantity,0)}));stock.serials=stock.serials.filter(s=>allowed.has(s.warehouseId));data.inventory=data.inventory.map((p:Row)=>({...p,quantity:stock.stock.filter(s=>s.productId===p.productId).reduce((n,s)=>n+s.quantity,0)}));}
   data.warehouses = stock.locations; data.warehouse_stock = stock.stock; data.stock_batches = stock.batches; data.stock_serials = stock.serials;
   for (const table of ['stock_transfers','store_settings','store_orders','loyalty_settings','loyalty_entries','loyalty_rewards']) data[table] = manager(user) ? db[table].filter(r => own(r, user)) : [];
-  data.credit_notes = user.role !== 'staff' ? db.credit_notes.filter(n => own(n, user)) : [];
+  data.credit_notes = user.role !== 'staff' ? db.credit_notes.filter(n => own(n, user) && allowedInvoices.has(n.invoiceId)) : [];
   data.refund_entries = db.refund_entries.filter(r => own(r, user) && allowedInvoices.has(r.invoiceId));
   data.payment_entries = db.payment_entries.filter(p => own(p, user) && allowedInvoices.has(p.invoiceId));
   data.bank_transactions = manager(user) ? db.bank_transactions.filter(t => own(t, user)) : [];
@@ -285,7 +310,7 @@ workspaceRouter.get('/workspace', route((req, res) => {
   data.organisations = [safeOrg(orgOf(user))]; res.json({ user: publicUser(user), data, integrations: { email: !!(process.env.RESEND_API_KEY && process.env.EMAIL_FROM), payments: !!paymentConfig(user.assignedOrgId), paymentWebhooks: !!paymentConfig(user.assignedOrgId), aiExtraction: !!process.env.GEMINI_API_KEY, appUrl: !!process.env.APP_URL && !process.env.APP_URL.startsWith('MY_') } });
 }));
 const fields: Record<string, string[]> = {
-  organisations: ['name', 'tagline', 'contactPerson', 'logoUrl', 'gstin', 'pan', 'address', 'email', 'phone', 'accountName', 'accountNumber', 'ifsc', 'accountType', 'bankName', 'upiId', 'invoicePrefix', 'receiptPrefix', 'purchaseOrderPrefix', 'financialYear', 'termsAndConditions', 'signatureUrl', 'theme', 'compactMode', 'invoiceTemplate', 'invoicePrintConfig', 'invoiceThemeColor', 'brandColor', 'customFields', 'defaultNotes', 'approvalRequired', 'reminders', 'printFormat'],
+  organisations: ['name', 'tagline', 'contactPerson', 'logoUrl', 'gstin', 'pan', 'address', 'email', 'phone', 'accountName', 'accountNumber', 'ifsc', 'accountType', 'bankName', 'upiId', 'invoicePrefix', 'receiptPrefix', 'purchaseOrderPrefix', 'financialYear', 'termsAndConditions', 'signatureUrl', 'theme', 'compactMode', 'invoiceTemplate', 'invoiceCopies', 'invoicePrintConfig', 'invoiceThemeColor', 'brandColor', 'customFields', 'defaultNotes', 'approvalRequired', 'reminders', 'printFormat'],
   customers: ['customerName', 'address', 'gstin', 'pan', 'contactPerson', 'email', 'phone', 'creditLimit', 'paymentTerms', 'priceTier'],
   products: ['productName', 'hsnSac', 'gstRate', 'unitCost', 'defaultRate', 'sku', 'barcode', 'category', 'unit', 'trackStock', 'openingStock', 'reorderLevel', 'wholesaleRate'],
   invoices: ['invoiceNo', 'poNumber', 'invoiceDate', 'dueDate', 'customerId', 'customerDetails', 'items', 'countryOfSupply', 'placeOfSupply', 'subtotal', 'cgstTotal', 'sgstTotal', 'igstTotal', 'cessTotal', 'roundOff', 'grandTotal', 'status', 'paymentDate', 'paymentMode', 'transactionRef', 'type', 'notes', 'attachmentUrl', 'amountPaid', 'gstRegistrationId', 'gstSupplyType', 'supplierInvoiceNo', 'reverseCharge','projectId'],
@@ -294,13 +319,13 @@ const fields: Record<string, string[]> = {
 };
 workspaceRouter.put('/data/:table/:id', route((req, res) => {
   const { table, id: rowId } = req.params; const user = req.user;
-  if (!fields[table] || !editor(user)) fail(403, 'You do not have permission to change this data.');
+  if (!Object.hasOwn(fields, table) || !editor(user)) fail(403, 'You do not have permission to change this data.');
   if (['users', 'organisations'].includes(table) && !admin(user)) fail(403, 'Administrator access is required.');
   const old = db[table].find(r => r.id === rowId);
   if(table==='users'&&process.env.NODE_ENV==='production'&&!isOperator(user)&&(isOperator({id:rowId,role:'org_admin'})||(old&&isOperator(old))))fail(403,'Only a server operator can change an operator account.');
   if (old && (table === 'organisations' ? old.id !== user.assignedOrgId : table === 'users' ? old.assignedOrgId !== user.assignedOrgId : !own(old, user))) fail(403, 'This record belongs to another workspace.');
   if (table === 'organisations' && rowId !== user.assignedOrgId) fail(403, 'This workspace cannot be changed.');
-  if (table === 'invoices' && old && user.role === 'staff' && old.createdBy !== user.name) fail(403, 'You can only edit your own invoices.');
+  if (table === 'invoices' && old && !canAccessAuthor(old, user)) fail(403, 'You can only edit your own invoices.');
   const clean = Object.fromEntries(fields[table].filter(key => req.body[key] !== undefined).map(key => [key, req.body[key]]));
   const row: Row = { ...old, ...clean, id: rowId, orgId: user.assignedOrgId, createdBy: old?.createdBy || user.name, createdAt: old?.createdAt || now() };
   if (table === 'users') {
@@ -316,6 +341,7 @@ workspaceRouter.put('/data/:table/:id', route((req, res) => {
     if (row.gstin !== old?.gstin && db.gst_returns.some(r => r.orgId === user.assignedOrgId && r.registrationId === 'primary' && ['Filed','Amended'].includes(r.status))) fail(409, 'The primary GSTIN has filed returns. Add a separate GST registration instead.');
     if (row.invoiceTemplate && !invoiceTemplates.some(theme => theme.id === row.invoiceTemplate)) fail(400, 'Choose a valid invoice template.');
     if (row.printFormat && !['a4','a5','thermal80','thermal58'].includes(row.printFormat)) fail(400, 'Choose a valid print format.');
+    if (row.invoiceCopies !== undefined && !['original', 'duplicate', 'both'].includes(row.invoiceCopies)) fail(400, 'Choose a valid invoice copy preference.');
     if (row.invoicePrintConfig !== undefined && (!row.invoicePrintConfig || typeof row.invoicePrintConfig !== 'object' || Array.isArray(row.invoicePrintConfig) || Object.entries(row.invoicePrintConfig).some(([key, value]) => !['showBankDetails','showUpiQr','showNotes','showSignature','showFooter','showCoverTheme'].includes(key) || typeof value !== 'boolean'))) fail(400, 'Choose valid invoice display options.');
     if (row.invoiceThemeColor && !/^#[0-9a-f]{6}$/i.test(row.invoiceThemeColor)) fail(400, 'Choose a valid invoice accent colour.');
     if (row.invoiceTemplate && row.printFormat !== 'thermal58' && row.printFormat !== 'thermal80') row.printFormat = effectivePrintFormat(row);
@@ -347,7 +373,13 @@ workspaceRouter.put('/data/:table/:id', route((req, res) => {
   if(table==='expenses'&&old?.projectId)fail(409,'Project costs are immutable expense records. Record a separate correcting expense through your accountant.');
   if(['invoices','expenses'].includes(table)){if(old&&!visibleBranch(db,user,old))fail(404,'Record not found in this branch.');let bid:string;try{bid=selectedBranch(db,user,old?branchOf(old):user.currentBranchId&&user.currentBranchId!=='*'?user.currentBranchId:'main');}catch(e:any){fail(403,e.message);}row.branchId=bid;if(table==='invoices'&&!old&&bid!=='main'){const org=orgOf(user)!,code=db.branches.find(b=>b.id===bid)?.code;row.invoiceNo=nextNumber(org,(row.type==='proforma'?'EST':row.type==='purchase_order'?org.purchaseOrderPrefix||'PUR':row.type==='receipt'?org.receiptPrefix||'REC':org.invoicePrefix||'INV')+'/'+code);}}
   if (table === 'invoices') {
-    row.createdById=old?.createdById||user.id;
+    if (!old) row.createdById = user.id;
+    if (!old && row.branchId === 'main' && row.type !== 'purchase_order' && req.body.autoInvoiceNumber === true) {
+      if (!validDate(row.invoiceDate)) fail(400, 'Enter a valid invoice date.');
+      const org = orgOf(user)!;
+      const prefix = row.type === 'receipt' ? org.receiptPrefix || 'REC' : row.type === 'proforma' ? 'PRO' : org.invoicePrefix || 'INV';
+      row.invoiceNo = nextNumber(org, prefix, fiscalYear(row.invoiceDate));
+    }
     if(req.body.offlineDraft&&row.branchId!=='main')fail(409,'Branch invoice drafts must be reviewed online before saving.');
     if(row.branchId!=='main'){const wid=db.branches.find(b=>b.id===row.branchId)?.warehouseId;if(!wid)fail(400,'Choose a valid branch warehouse.');if(row.items?.some((i:Row)=>i.warehouseId&&i.warehouseId!==wid))fail(403,'This invoice can consume only its branch warehouse stock.');row.items=(row.items||[]).map((i:Row)=>({...i,warehouseId:wid}));}
     if(row.projectId&&!db.projects.some(p=>p.id===row.projectId&&own(p,user)&&p.customerId===row.customerId))fail(400,'Choose a project belonging to this invoice customer.');
@@ -364,12 +396,13 @@ workspaceRouter.put('/data/:table/:id', route((req, res) => {
     if (!['invoice', 'receipt', 'purchase_order', 'proforma', undefined].includes(row.type)) fail(400, 'Invalid document type.');
     for (const key of ['invoiceDate', 'dueDate']) if (!/^\d{4}-\d{2}-\d{2}$/.test(row[key] || '') || !Number.isFinite(Date.parse(`${row[key]}T12:00:00Z`))) fail(400, 'Enter valid invoice and due dates.');
     if (!safeText(row.invoiceNo) || !row.customerDetails?.customerName || !Array.isArray(row.items) || !row.items.length || !Number.isFinite(row.grandTotal) || row.grandTotal < 0) fail(400, 'Invoice number, customer, line items, and a valid total are required.');
-    if (db.invoices.some(i => i.orgId === user.assignedOrgId && i.id !== rowId && i.invoiceNo === row.invoiceNo)) fail(409, 'This invoice number already exists.');
+    const invoiceNoKey = safeText(row.invoiceNo).toUpperCase();
+    if (db.invoices.some(i => i.orgId === user.assignedOrgId && i.id !== rowId && safeText(i.invoiceNo).toUpperCase() === invoiceNoKey)) fail(409, 'This invoice number already exists.');
     if (!['Paid', 'Pending', 'Partially Paid', 'Cancelled'].includes(row.status)) fail(400, 'Invalid payment status.');
-    if (row.amountPaid < 0 || row.amountPaid > row.grandTotal) fail(400, 'Payment amount must be between zero and the invoice total.');
-    if (row.items.some((i: Row) => !Number.isFinite(i.total) || i.total < 0)) fail(400, 'Invalid line item totals.');
+    if (!Number.isFinite(row.amountPaid ?? 0) || row.amountPaid < 0 || row.amountPaid > row.grandTotal) fail(400, 'Payment amount must be between zero and the invoice total.');
+    if (row.items.some((i: Row) => !i || !Number.isFinite(i.total) || i.total < 0)) fail(400, 'Invalid line item totals.');
     const sum = row.items.reduce((total: number, item: Row) => total + item.total, 0) + (row.roundOff || 0);
-    if (Math.abs(sum - row.grandTotal) > 1) fail(400, 'Invoice total does not match the line items.');
+    if (!Number.isFinite(row.roundOff ?? 0) || Math.round(sum * 100) !== Math.round(row.grandTotal * 100)) fail(400, 'Invoice total does not match the line items.');
     const policy=approvalPolicy(db,user.assignedOrgId,row.grandTotal);
     row.workflow = old?.workflow || (orgOf(user)?.approvalRequired || policy || needsAutomationApproval(db,row) || req.body.offlineDraft === true ? 'draft' : 'approved');
     if (row.status === 'Paid') row.amountPaid = row.grandTotal;
@@ -381,12 +414,16 @@ workspaceRouter.put('/data/:table/:id', route((req, res) => {
     syncPaymentHistory(db, row, old, user.name, id, now);
     event(row, old ? old.status !== row.status ? 'payment_recorded' : 'updated' : 'created', old ? old.status !== row.status ? `Payment status changed to ${row.status}` : 'Invoice details updated' : 'Invoice created', user.name);
   }
+  if (table === 'users' && old && (req.body.password || !row.isActive || old.email !== row.email || old.role !== row.role)) {
+    revokeAccountAccess(rowId);
+  }
+  if (table === 'invoices' && old && old.invoiceNo !== row.invoiceNo) rememberInvoiceNumber(old);
   if (old) Object.assign(old, row); else db[table].unshift(row);
   audit(user, `${old ? 'Updated' : 'Created'} ${table === 'invoices' ? row.invoiceNo : table === 'users' ? row.name : table}`); persist(); res.json(table === 'users' ? publicUser(row) : row);
 }));
 workspaceRouter.delete('/data/:table/:id', route((req, res) => {
   const { table, id: rowId } = req.params; const user = req.user;
-  if (!fields[table] || !manager(user) || table === 'organisations') fail(403, 'You cannot delete this record.');
+  if (!Object.hasOwn(fields, table) || !manager(user) || table === 'organisations') fail(403, 'You cannot delete this record.');
   if(table==='users'&&process.env.NODE_ENV==='production'&&!isOperator(user)&&(isOperator({id:rowId,role:'org_admin'})||isOperator(db.users.find(u=>u.id===rowId))))fail(403,'Only a server operator can remove an operator account.');
   if (table === 'users' && (!admin(user) || rowId === user.id)) fail(403, 'You cannot delete this user.');
   const row = db[table].find(r => r.id === rowId && (table === 'users' ? r.assignedOrgId === user.assignedOrgId : own(r, user))); if (!row||['invoices','expenses'].includes(table)&&!visibleBranch(db,user,row)) fail(404, 'Record not found.');
@@ -400,11 +437,13 @@ workspaceRouter.delete('/data/:table/:id', route((req, res) => {
   if(table==='expenses'&&row.projectId)fail(409,'Keep project expense records for the project history.');
   if (table === 'products' && (db.stock_batches.some(b => b.productId === row.id) || db.stock_serials.some(s => s.productId === row.id) || db.stock_transfers.some(t => t.productId === row.id) || db.invoices.some(i => own(i, user) && i.items?.some((item: Row) => item.productId === row.id)) || db.stock_adjustments.some(a => a.productId === row.id))) fail(409, 'This product has a stock or document history. Keep it for your records.');
   if (table === 'customers' && db.invoices.some(i => own(i, user) && i.customerId === row.id)) fail(409, 'This customer has documents. Keep the customer for your ledger records.');
+  if (table === 'invoices') rememberInvoiceNumber(row);
+  if (table === 'users') revokeAccountAccess(rowId);
   db[table] = db[table].filter(r => r.id !== rowId); audit(user, `Deleted ${table} record ${rowId}`); persist(); res.json({ ok: true });
 }));
 workspaceRouter.post('/invoices/:id/workflow', route((req, res) => {
   const invoice = invoiceOf(req.params.id, req.user); const action = req.body.action;
-  if (!editor(req.user) || (req.user.role === 'staff' && invoice.createdBy !== req.user.name)) fail(403, 'You cannot change this invoice.');
+  if (!editor(req.user) || !canAccessAuthor(invoice, req.user)) fail(403, 'You cannot change this invoice.');
   const change=approvalStep(db,invoice,req.user,action,safeText(req.body.comment,1000),fail);
   assertCommerceInvoice(db, { ...invoice, ...change }, invoice, fail);
   Object.assign(invoice,change);
@@ -415,9 +454,12 @@ function createPortal(invoice: Row) { const token = randomBytes(32).toString('he
 workspaceRouter.post('/invoices/:id/portal-link', route((req, res) => { const invoice = invoiceOf(req.params.id, req.user); if (!editor(req.user)) fail(403, 'Read-only access.'); if (['draft', 'review'].includes(invoice.workflow)) fail(409, 'Approve the invoice before sharing.'); const token = createPortal(invoice); event(invoice, 'link_created', 'Secure link created; expires in 7 days', req.user.name); persist(); res.json({ path: `/?portal=${token}` }); }));
 workspaceRouter.post('/invoices/:id/convert', route((req, res) => {
   const source = invoiceOf(req.params.id, req.user); if (!editor(req.user) || source.type !== 'proforma') fail(403, 'Only estimates can be converted.');
-  const existing = db.invoices.find(i => i.estimateSourceId === source.id); if (existing) return res.json(existing);
+  const existing = db.invoices.find(i => own(i, req.user) && i.estimateSourceId === source.id);
+  if (existing) return res.json(invoiceOf(existing.id, req.user));
+  if (source.status === 'Cancelled') fail(409, 'Cancelled estimates cannot be converted.');
   const invoice: Row = { ...source, id: id(), type: 'invoice', invoiceNo: nextNumber(orgOf(req.user),branchOf(source)==='main'?orgOf(req.user)?.invoicePrefix:(orgOf(req.user)?.invoicePrefix||'INV')+'/'+db.branches.find(b=>b.id===branchOf(source))?.code), createdAt: now(), invoiceDate: businessDate(), status: 'Pending', amountPaid: 0, workflow: orgOf(req.user)?.approvalRequired ? 'draft' : 'approved', estimateSourceId: source.id };
-  delete invoice.paymentLink; delete invoice.paymentLinkId; delete invoice.creditAmount;
+  for (const key of ['paymentLink', 'paymentLinkId', 'paymentLinkAmount', 'paymentDate', 'paymentMode', 'transactionRef', 'acceptedAt', 'creditAmount', 'refundedAmount', 'approvalVotes', 'approvalRequiredCount', 'approvalPolicyId', 'approvalNoSelf', 'stockPostedAt']) delete invoice[key];
+  if (approvalPolicy(db, invoice.orgId, invoice.grandTotal) || needsAutomationApproval(db, invoice)) invoice.workflow = 'draft';
   assertCommerceInvoice(db, invoice, undefined, fail);
   db.invoices.unshift(invoice); event(invoice, 'created', `Converted from ${source.invoiceNo}`, req.user.name); persist(); res.json(invoice);
 }));
@@ -465,11 +507,11 @@ workspaceRouter.post('/invoices/:id/payment-link', route(async (req, res) => { c
 workspaceRouter.post('/recurring', route((req, res) => {
   const invoice = invoiceOf(req.body.invoiceId, req.user); if (!manager(req.user) || invoice.type !== 'invoice') fail(403, 'Choose a sales invoice and use a manager account.');
   if(invoice.fx||invoice.projectId)fail(409,'Create a separate draft for each project or foreign-currency billing period.');
-  if (![1, 3, 12].includes(Number(req.body.intervalMonths)) || !/^\d{4}-\d{2}-\d{2}$/.test(req.body.nextDate || '')) fail(400, 'Choose a valid frequency and next invoice date.');
+  if (![1, 3, 12].includes(Number(req.body.intervalMonths)) || !validDate(req.body.nextDate)) fail(400, 'Choose a valid frequency and next invoice date.');
   const schedule = { id: id(), orgId: req.user.assignedOrgId, invoiceId: invoice.id, invoiceName: invoice.invoiceNo, customerName: invoice.customerDetails.customerName, intervalMonths: Number(req.body.intervalMonths), nextDate: req.body.nextDate, anchorDay: Number(req.body.nextDate.slice(-2)), active: true, requireApproval: req.body.requireApproval !== false, createdBy: req.user.name };
   db.recurring.push(schedule); event(invoice, 'recurring', 'Recurring schedule created', req.user.name); persist(); res.status(201).json(schedule);
 }));
-workspaceRouter.patch('/recurring/:id', route((req, res) => { if (!manager(req.user)) fail(403, 'Manager access required.'); const schedule = db.recurring.find(r => r.id === req.params.id && own(r, req.user)); if (!schedule) fail(404, 'Schedule not found.'); schedule.active = !!req.body.active; persist(); res.json(schedule); }));
+workspaceRouter.patch('/recurring/:id', route((req, res) => { if (!manager(req.user)) fail(403, 'Manager access required.'); const schedule = db.recurring.find(r => r.id === req.params.id && own(r, req.user)); if (!schedule) fail(404, 'Schedule not found.'); invoiceOf(schedule.invoiceId, req.user); schedule.active = !!req.body.active; persist(); res.json(schedule); }));
 function advanceDate(date: string, months: number, day: number) { const value = new Date(`${date}T12:00:00Z`); value.setUTCDate(1); value.setUTCMonth(value.getUTCMonth() + months); const lastDay = new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth() + 1, 0)).getUTCDate(); value.setUTCDate(Math.min(day, lastDay)); return value.toISOString().slice(0, 10); }
 let jobsBusy = false;
 export async function runWorkspaceJobs() {
@@ -486,10 +528,10 @@ export async function runWorkspaceJobs() {
         const occurrence = `${schedule.id}:${schedule.nextDate}`;
         if (!db.invoices.some(i => i.recurringOccurrence === occurrence)) {
           const due = new Date(`${schedule.nextDate}T12:00:00Z`); due.setUTCDate(due.getUTCDate() + 14);
-          const invoice:Row = { ...source, id: id(), invoiceNo: nextNumber(org,branchOf(source)==='main'?org.invoicePrefix:(org.invoicePrefix||'INV')+'/'+db.branches.find(b=>b.id===branchOf(source))?.code), invoiceDate: schedule.nextDate, dueDate: due.toISOString().slice(0, 10), createdAt: now(), status: 'Pending', amountPaid: 0, workflow: schedule.requireApproval || org.approvalRequired || approvalPolicy(db,org.id,source.grandTotal) ? 'draft' : 'approved', recurringSourceId: schedule.id, recurringOccurrence: occurrence };
+          const invoice:Row = { ...source, id: id(), invoiceNo: nextNumber(org,branchOf(source)==='main'?org.invoicePrefix:(org.invoicePrefix||'INV')+'/'+db.branches.find(b=>b.id===branchOf(source))?.code), invoiceDate: schedule.nextDate, dueDate: due.toISOString().slice(0, 10), createdAt: now(), status: 'Pending', amountPaid: 0, workflow: schedule.requireApproval || org.approvalRequired || needsAutomationApproval(db, source) || approvalPolicy(db,org.id,source.grandTotal) ? 'draft' : 'approved', recurringSourceId: schedule.id, recurringOccurrence: occurrence };
           for(const key of ['fx','projectId','milestoneId','approvalVotes','approvalRequiredCount','approvalPolicyId','approvalNoSelf'])delete invoice[key];
           if(schedule.projectId)invoice.projectId=schedule.projectId;
-          for (const key of ['paymentLink', 'paymentLinkId', 'paymentLinkAmount', 'paymentDate', 'paymentMode', 'transactionRef', 'reminderSentDate', 'acceptedAt', 'creditAmount']) delete invoice[key];
+          for (const key of ['paymentLink', 'paymentLinkId', 'paymentLinkAmount', 'paymentDate', 'paymentMode', 'transactionRef', 'reminderSentDate', 'acceptedAt', 'creditAmount', 'refundedAmount', 'stockPostedAt', 'estimateSourceId']) delete invoice[key];
           try { assertCommerceInvoice(db, invoice, undefined, fail); }
           catch { invoice.workflow = 'draft'; }
           db.invoices.unshift(invoice); event(invoice, 'created', `Generated from recurring schedule ${source.invoiceNo}`);

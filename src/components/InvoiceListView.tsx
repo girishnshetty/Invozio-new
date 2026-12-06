@@ -1,3 +1,4 @@
+import { InvoiceCopyActions } from './InvoiceCopyActions';
 import { formatCurrency } from '../utils/currency';
 /**
  * @license
@@ -382,7 +383,7 @@ export const InvoiceListView: React.FC<InvoiceListViewProps> = ({
                   for (const id of selectedIds) {
                     const inv = invoices.find(i => i.id === id);
                     if (inv) {
-                      downloadInvoicePDF(inv, settings);
+                      await downloadInvoicePDF(inv, settings);
                       await new Promise(r => setTimeout(r, 800));
                     }
                   }
@@ -588,13 +589,13 @@ export const InvoiceListView: React.FC<InvoiceListViewProps> = ({
                     {/* Operational controls list */}
                     <td className={`${cellPadding} text-right text-xs`}>
                       <div className="flex items-center justify-end gap-1">
-                        <button
+                        {(!inv.type || inv.type === "invoice") ? <InvoiceCopyActions invoice={inv} settings={settings} /> : (<button
                           onClick={() => downloadInvoicePDF(inv, settings)}
                           className="p-1 hover:bg-rose-50 text-rose-600 rounded transition-all duration-200 hover:scale-120 hover:shadow-xs active:scale-90 cursor-pointer"
                           title={isReceipt ? "Download Receipt PDF" : isPurchaseOrder ? "Download Purchase Invoice PDF" : isProforma ? "Download Pro-forma Invoice PDF" : "Download Tax Invoice PDF"}
                         >
                           <FileDown className="w-3.5 h-3.5" />
-                        </button>
+                        </button>)}
 
                         <button
                           onClick={() => downloadInvoiceHTML(inv, settings)}

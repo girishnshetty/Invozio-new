@@ -2,12 +2,7 @@ import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { GSTRow, taxHeads, taxSum } from '../../shared/gst';
 
-const csvCell = (value: any) => {
-  let text = String(value ?? '');
-  if (typeof value === 'string' && /^(?:\s*[=+\-@]|[\t\r\n])/.test(text))
-    text = `'${text}`;
-  return `"${text.replace(/"/g, '""')}"`;
-};
+import { csvCell } from '../../shared/csv';
 export function reportTables(
   snapshot: GSTRow,
   type: string,

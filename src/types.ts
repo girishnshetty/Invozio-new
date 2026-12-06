@@ -6,7 +6,10 @@
 import type { InvoiceTemplate } from './utils/invoiceTemplates';
 export type UserRole = 'super_admin' | 'org_admin' | 'manager' | 'staff' | 'viewer' | 'accountant';
 
+export type InvoiceCopies = "original" | "duplicate" | "both";
+
 export interface CompanySettings {
+  invoiceCopies?: InvoiceCopies;
   printFormat?: 'a4' | 'a5' | 'thermal80' | 'thermal58';
   id?: string;
   plan?: 'basic' | 'advanced' | 'enterprise';
@@ -43,6 +46,7 @@ export interface CompanySettings {
 }
 
 export interface Organisation {
+  invoiceCopies?: InvoiceCopies;
   brandColor?: string;
   invoiceThemeColor?: string;
   invoicePrintConfig?: Partial<PrintConfig>;
@@ -152,6 +156,7 @@ export interface InvoiceItem {
 export type InvoiceStatus = 'Paid' | 'Pending' | 'Partially Paid' | 'Cancelled';
 
 export interface Invoice {
+  autoInvoiceNumber?: boolean;
   gstRegistrationId?: string;
   gstIssuerGSTIN?: string;
   gstSupplyType?: string;

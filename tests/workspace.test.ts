@@ -1,3 +1,5 @@
+import { csvCell } from '../shared/csv.ts';
+import { invoiceCopyLabels, invoiceCopyPreference, renderInvoiceCopy } from '../src/utils/invoiceCopies.ts';
 import { invoiceTemplates, effectivePrintFormat } from '../shared/invoiceTemplates.ts';
 import { renderInvoiceDocument } from '../src/utils/invoiceDocument.ts';
 import { invoiceAmountInWords } from '../src/utils/invoiceFormatting.ts';
@@ -16,7 +18,7 @@ import express from 'express';
 import { mkdtempSync, readFileSync, writeFileSync, copyFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHmac } from 'node:crypto';
-import { parseCSV, outstanding } from '../src/utils/billing.ts';
+import { parseCSV, outstanding, postedSale, collectedAmount } from '../src/utils/billing.ts';
 
 // The suite owns its own temporary database and ephemeral server. It never opens the user's database.
 process.env.INVOZIO_DATA_DIR = mkdtempSync(path.join(process.cwd(), 'test-results-'));
@@ -38,6 +40,34 @@ before(async () => { server = app.listen(0, '127.0.0.1'); await new Promise(reso
 after(async () => { globalThis.fetch = originalFetch; await new Promise<void>((resolve, reject) => server.close((error: any) => error ? reject(error) : resolve())); });
 async function request(url: string, method = 'GET', body?: any, cookie = '', headers: any = {}) { const response = await fetch(`${base}${url}`, { method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) }); return { status: response.status, data: await response.json(), cookie: response.headers.get('set-cookie')?.split(';')[0] || '' }; }
 const put = (table: string, row: any, cookie = cookieA) => request(`/data/${table}/${row.id}`, 'PUT', row, cookie);
+
+test('invoice copies preserve the exact document across the template library', () => {
+  for (const theme of invoiceTemplates) {
+    const settings = { ...referenceSettings, invoiceTemplate: theme.id };
+    const original = renderInvoiceCopy(referenceInvoice, settings, 'original');
+    const duplicate = renderInvoiceCopy(referenceInvoice, settings, 'duplicate');
+    assert.ok(original.includes(invoiceCopyLabels.original), theme.id);
+    assert.ok(duplicate.includes(invoiceCopyLabels.duplicate), theme.id);
+    assert.equal(original.replace(invoiceCopyLabels.original, invoiceCopyLabels.duplicate), duplicate, theme.id);
+  }
+  assert.equal(invoiceCopyPreference(undefined), 'original');
+  assert.equal(invoiceCopyPreference('both'), 'both');
+});
+
+test('reports exclude drafts and cancelled sales and preserve partial receipts and credits', () => {
+  const example = { ...referenceInvoice, type: 'invoice' as const, status: 'Partially Paid' as const, grandTotal: 100, amountPaid: 45, creditAmount: 20, refundedAmount: 5 };
+  assert.equal(postedSale({ ...example, workflow: 'draft' }), false);
+  assert.equal(postedSale({ ...example, status: 'Cancelled' }), false);
+  assert.equal(postedSale({ ...example, workflow: 'approved' }), true);
+  assert.equal(collectedAmount(example), 40);
+  assert.equal(outstanding(example), 40);
+});
+
+test('CSV exports quote embedded delimiters and neutralize spreadsheet formulas', () => {
+  assert.equal(parseCSV([csvCell('  =1+1'), csvCell('A,"B"'), csvCell(-42)].join(','))[0][0], "'  =1+1");
+  assert.equal(csvCell(-42), '"-42"');
+  assert.equal(csvCell('A,"B"'), '"A,""B"""');
+});
 
 test('CSV handles quoted commas, multiline fields, BOM, escaped quotes, and malformed input', () => { assert.deepEqual(parseCSV('\uFEFFname,notes\r\n"Acme, Inc","line 1\nline ""2"""'), [['name', 'notes'], ['Acme, Inc', 'line 1\nline "2"']]); assert.throws(() => parseCSV('name\n"broken')); });
 test('balance respects partial, paid and cancelled invoices', () => { assert.equal(outstanding({ grandTotal: 100, amountPaid: 35, status: 'Partially Paid' } as any), 65); assert.equal(outstanding({ grandTotal: 100, status: 'Paid' } as any), 0); assert.equal(outstanding({ grandTotal: 100, status: 'Cancelled' } as any), 0); });
@@ -66,10 +96,14 @@ test('workspace records are isolated and role escalation fields ignored', async 
   const dataB = await request('/workspace', 'GET', undefined, cookieB); assert.equal(dataB.data.data.customers.length, 0);
   assert.equal((await put('customers', { id: 'customer-a', customerName: 'Stolen' }, cookieB)).status, 403);
   assert.equal((await put('organisations', { id: a.assignedOrgId, plan: 'enterprise', approvalRequired: true })).status, 200);
-  const dataA = await request('/workspace', 'GET', undefined, cookieA); assert.equal(dataA.data.data.organisations[0].plan, 'advanced'); assert.equal(dataA.data.data.users[0].passwordHash, undefined);
+  assert.equal((await put('organisations', { id: a.assignedOrgId, invoiceCopies: 'both' })).status, 200);
+  assert.equal((await put('organisations', { id: a.assignedOrgId, invoiceCopies: 'invalid' })).status, 400);
+  const dataA = await request('/workspace', 'GET', undefined, cookieA); assert.equal(dataA.data.data.organisations[0].invoiceCopies, 'both'); assert.equal(dataA.data.data.organisations[0].plan, 'advanced'); assert.equal(dataA.data.data.users[0].passwordHash, undefined);
 });
 test('invoice validation rejects invalid totals; approval cannot be bypassed in upsert', async () => {
   invoice = { id: 'invoice-a', invoiceNo: 'INV/2026-27/001', invoiceDate: '2026-01-31', dueDate: '2026-02-14', customerId: 'customer-a', customerDetails: { customerName: 'Private customer', email: 'client@example.test', address: 'Test', phone: '9000000000' }, items: [{ id: 'line-a', productName: 'Consultation', quantity: 1, rate: 10000, gstRate: 18, amount: 10000, cgst: 900, sgst: 900, igst: 0, total: 11800 }], subtotal: 10000, cgstTotal: 900, sgstTotal: 900, igstTotal: 0, roundOff: 0, grandTotal: 11800, amountPaid: 0, status: 'Pending', type: 'invoice' };
+  assert.equal((await put('invoices', { ...invoice, grandTotal: 11799.99 })).status, 400);
+  assert.equal((await put('invoices', { ...invoice, amountPaid: 'invalid' })).status, 400);
   assert.equal((await put('invoices', { ...invoice, grandTotal: 10 })).status, 400); const result = await put('invoices', { ...invoice, workflow: 'approved' }); assert.equal(result.status, 200); assert.equal(result.data.workflow, 'draft');
   assert.equal((await request('/invoices/invoice-a/portal-link', 'POST', {}, cookieA)).status, 409);
   assert.equal((await request('/invoices/invoice-a/portal-link', 'POST', {}, cookieB)).status, 404);
@@ -80,9 +114,25 @@ test('partial payments persist exact balances and reject overpayments', async ()
 test('viewer cannot mutate and staff cannot access another author’s invoice', async () => {
   await put('users', { id: 'viewer-a', name: 'Viewer', email: 'viewer@example.test', role: 'viewer', isActive: true, password: 'viewer-password-123' });
   const viewer = await request('/auth/login', 'POST', { email: 'viewer@example.test', password: 'viewer-password-123' }); assert.equal((await put('customers', { id: 'viewer-change', customerName: 'Nope' }, viewer.cookie)).status, 403);
-  await put('users', { id: 'staff-a', name: 'Staff', email: 'staff@example.test', role: 'staff', isActive: true, password: 'staff-password-123' });
+  await put('users', { id: 'staff-a', name: 'Owner A', email: 'staff@example.test', role: 'staff', isActive: true, password: 'staff-password-123' });
   const staff = await request('/auth/login', 'POST', { email: 'staff@example.test', password: 'staff-password-123' }); assert.equal((await request('/invoices/invoice-a/portal-link', 'POST', {}, staff.cookie)).status, 404); const state = await request('/workspace', 'GET', undefined, staff.cookie); assert.equal(state.data.data.invoices.length, 0); assert.equal(state.data.data.events.length, 0);
+  assert.equal((await put('invoices', { id: invoice.id, notes: 'wrong author' }, staff.cookie)).status, 403);
+  assert.equal((await put('users', { id: 'staff-a', isActive: false })).status, 200);
+  assert.equal((await put('users', { id: 'staff-a', isActive: true })).status, 200);
+  assert.equal((await request('/workspace', 'GET', undefined, staff.cookie)).status, 401);
+  assert.equal((await put('constructor', { id: 'invalid' })).status, 403);
 });
+test('estimate conversion is repeat-safe, honors approvals and rejects invalid recurrence dates', async () => {
+  const estimate = { ...invoice, type: 'proforma', id: 'audit-quote', invoiceNo: 'EST-AUDIT' };
+  assert.equal((await put('invoices', estimate)).status, 200);
+  const convert = () => request('/invoices/audit-quote/convert', 'POST', {}, cookieA);
+  const first = await convert();
+  assert.equal(first.status, 200);
+  assert.equal(first.data.workflow, 'draft');
+  assert.equal((await convert()).data.id, first.data.id);
+  assert.equal((await request('/recurring', 'POST', { invoiceId: invoice.id, intervalMonths: 1, nextDate: '2026-02-31' }, cookieA)).status, 400);
+});
+
 test('recurring generation is idempotent and preserves month-end billing', async () => { const schedule = await request('/recurring', 'POST', { invoiceId: invoice.id, intervalMonths: 1, nextDate: '2026-01-31', requireApproval: true }, cookieA); assert.equal(schedule.status, 201); await runWorkspaceJobs(); const state = (await request('/workspace', 'GET', undefined, cookieA)).data.data; const generated = state.invoices.filter((i: any) => i.recurringSourceId === schedule.data.id); assert.ok(generated.some((i: any) => i.invoiceDate === '2026-02-28')); assert.ok(generated.some((i: any) => i.invoiceDate === '2026-03-31')); assert.ok(generated.every((i: any) => i.workflow === 'draft' && i.amountPaid === 0)); await runWorkspaceJobs(); const next = (await request('/workspace', 'GET', undefined, cookieA)).data.data; assert.equal(next.invoices.filter((i: any) => i.recurringSourceId === schedule.data.id).length, generated.length); });
 test('unconfigured services do not pretend to send messages or collect payments', async () => { assert.equal((await request('/invoices/invoice-a/send', 'POST', {}, cookieA)).status, 503); assert.equal((await request('/invoices/invoice-a/payment-link', 'POST', {}, cookieA)).status, 503); });
 test('configured email records provider acceptance and schedules skip already reminded invoices', async () => {
@@ -459,4 +509,19 @@ test('paid refund records are capped, idempotent, and keep the customer ledger a
   const state=(await request('/workspace','GET',undefined,cookieA)).data.data;
   const ledger=customerLedger([corrected.data],state.credit_notes.filter((n:any)=>n.invoiceId==='loyalty-sale'),corrected.data.customerId,state.payment_entries.filter((p:any)=>p.invoiceId==='loyalty-sale'),state.refund_entries);
   assert.equal(ledger.at(-1)?.balance,200); assert.equal(state.refund_entries.length,1);
+});
+
+test('automatic numbering is serial, uses the invoice date and retains removed numbers', async () => {
+  const base = { ...invoice, invoiceNo: 'STALE-SUGGESTION', invoiceDate: '2035-03-31', dueDate: '2035-04-28', autoInvoiceNumber: true, status: 'Pending', amountPaid: 0 };
+  const docs = await Promise.all(['seq-a','seq-b'].map(id => put('invoices', { ...base, id })));
+  for (const doc of docs) assert.equal(doc.status, 200);
+  assert.deepEqual(docs.map(doc => doc.data.invoiceNo).sort(), ['INV/2034-35/001', 'INV/2034-35/002']);
+  const latest = docs.find(doc => doc.data.invoiceNo.endsWith('002'))!;
+  assert.equal((await request('/data/invoices/' + latest.data.id, 'DELETE', undefined, cookieA)).status, 200);
+  const third = await put('invoices', { ...base, id: 'seq-c' });
+  assert.equal(third.data.invoiceNo, 'INV/2034-35/003');
+  const later = await put('invoices', { ...base, id: 'seq-d', invoiceDate: '2035-04-01' });
+  assert.equal(later.data.invoiceNo, 'INV/2035-36/001');
+  const custom = await put('invoices', { ...base, id: 'seq-e', autoInvoiceNumber: false, invoiceNo: 'CUSTOM-501' });
+  assert.equal(custom.data.invoiceNo, 'CUSTOM-501');
 });

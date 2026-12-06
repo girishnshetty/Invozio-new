@@ -73,6 +73,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
   };
 
   // Form Field States
+  const [autoInvoiceNumber, setAutoInvoiceNumber] = useState(!editInvoice?.id && !isPurchaseOrder);
   const [invoiceNo, setInvoiceNo] = useState(editInvoice?.id ? editInvoice.invoiceNo : getDefaultInvoiceNumber());
   const [poNumber, setPoNumber] = useState(editInvoice ? (editInvoice.poNumber || '') : '');
   const [invoiceDate, setInvoiceDate] = useState(editInvoice ? editInvoice.invoiceDate : today());
@@ -140,14 +141,14 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
 
     return () => clearTimeout(timer);
   }, [
-    autoSaveEnabled, invoiceNo, poNumber, invoiceDate, dueDate, selectedCustomerId, customerName, 
+    autoSaveEnabled, invoiceNo, autoInvoiceNumber, poNumber, invoiceDate, dueDate, selectedCustomerId, customerName,
     customerAddress, customerGstin, customerPan, contactPerson, contactEmail, contactPhone, 
     countryOfSupply, placeOfSupply, createdBy, items, status, paymentDate, paymentMode, transactionRef, notes, attachmentBase64, gstSupplyType, gstRegistrationId, supplierInvoiceNo, reverseCharge
   ]);
 
   const handleSaveDraft = () => {
     const draftData = {
-      invoiceNo, poNumber, invoiceDate, dueDate, selectedCustomerId, customerName, customerAddress, 
+      invoiceNo, autoInvoiceNumber, poNumber, invoiceDate, dueDate, selectedCustomerId, customerName, customerAddress,
       customerGstin, customerPan, contactPerson, contactEmail, contactPhone, 
       countryOfSupply, placeOfSupply, createdBy, items, status, paymentDate, paymentMode, transactionRef, notes, attachmentBase64, gstSupplyType, gstRegistrationId, supplierInvoiceNo, reverseCharge
     };
@@ -164,6 +165,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
         const data = JSON.parse(draftStr);
         setRestored(true);
         setInvoiceNo(data.invoiceNo || '');
+        setAutoInvoiceNumber(data.autoInvoiceNumber === true && !editInvoice?.id && !isPurchaseOrder);
         setPoNumber(data.poNumber || '');
         setInvoiceDate(data.invoiceDate || today());
         setDueDate(data.dueDate || '');
@@ -333,6 +335,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
         if (data) {
           setSelectedCustomerId('custom');
           setInvoiceNo(data.invoiceNo || '');
+        setAutoInvoiceNumber(data.autoInvoiceNumber === true && !editInvoice?.id && !isPurchaseOrder);
           setPoNumber(data.poNumber || '');
           setInvoiceDate(data.invoiceDate || today());
           setCustomerName(data.customerName || '');
@@ -671,7 +674,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
     if (!invoiceNo.trim()) verifFlags.push(isPurchaseOrder ? 'Purchase Invoice number is blank.' : isReceipt ? 'Receipt number is blank.' : isProforma ? 'Pro-forma Invoice number is blank.' : 'Invoice number is blank.');
     
     // Check sequence uniqueness (for new invoices)
-    if (!editInvoice?.id) {
+    if (!editInvoice?.id && !autoInvoiceNumber) {
       const isDuplicated = invoices.some(i => {
         const typeMatches = isPurchaseOrder ? i.type === 'purchase_order' : isReceipt ? i.type === 'receipt' : isProforma ? i.type === 'proforma' : (!i.type || i.type === 'invoice');
         return typeMatches && i.invoiceNo.toLowerCase().trim() === invoiceNo.toLowerCase().trim();
@@ -801,6 +804,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
     const finalInvoiceObj: Invoice = {
       id: editInvoice?.id || crypto.randomUUID(),
       invoiceNo: invoiceNo.trim(),
+      autoInvoiceNumber: autoInvoiceNumber && !editInvoice?.id && !isPurchaseOrder,
       poNumber: poNumber.trim() || undefined,
       invoiceDate,
       dueDate,
@@ -948,7 +952,7 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
               </label>
               <button 
                 type="button" 
-                onClick={() => setInvoiceNo(getDefaultInvoiceNumber())}
+                onClick={() => { setInvoiceNo(getDefaultInvoiceNumber()); setAutoInvoiceNumber(!editInvoice?.id && !isPurchaseOrder); }}
                 className="text-[9px] font-bold text-blue-500 hover:text-blue-700 uppercase tracking-wider bg-blue-50 px-1.5 py-0.5 rounded cursor-pointer"
                 title="Auto-generate next sequence based on settings"
               >
@@ -961,8 +965,9 @@ export const InvoiceFormView: React.FC<InvoiceFormViewProps> = ({
               className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white font-mono text-xs font-bold text-slate-900 uppercase focus:outline-none focus:ring-1 focus:ring-blue-500"
               placeholder="INV/YYYY-YY/001"
               aria-label="Invoice number" value={invoiceNo}
-              onChange={(e) => setInvoiceNo(e.target.value)}
+              onChange={(e) => { setInvoiceNo(e.target.value); setAutoInvoiceNumber(false); }}
             />
+            {autoInvoiceNumber && <small>Final number assigned when saved.</small>}
           </div>
 
           <div>

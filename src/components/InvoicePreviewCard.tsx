@@ -1,3 +1,4 @@
+import { InvoiceCopyActions } from './InvoiceCopyActions';
 import { formatCurrency } from '../utils/currency';
 /**
  * @license
@@ -215,14 +216,14 @@ export const InvoicePreviewCard: React.FC<InvoicePreviewCardProps> = ({
             )}
 
             {/* Direct PDF System print handler */}
-            <button
+            {(!invoice.type || invoice.type === "invoice") ? <InvoiceCopyActions invoice={invoice} settings={settings} config={printConfig} /> : (<button
               onClick={handleDownloadPDF}
               className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-rose-600 border border-rose-200 hover:bg-rose-50 hover:text-rose-700 transition active:scale-95 rounded-lg cursor-pointer font-sans"
               title="Download standard PDF securely"
             >
               <FileDown className="w-3.5 h-3.5" />
               Download PDF
-            </button>
+            </button>)}
 
             <button
               onClick={handleSendEmail}
@@ -274,14 +275,14 @@ export const InvoicePreviewCard: React.FC<InvoicePreviewCardProps> = ({
             )}
 
             {/* Prompted PDF system print handler */}
-            <button
+            {invoice.type && invoice.type !== "invoice" && (<button
               onClick={handlePrint}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-blue-600 border border-blue-200 hover:bg-blue-50 transition active:scale-95 rounded-lg cursor-pointer font-sans"
               title="Generate a clean, branded PDF version using the system print dialog"
             >
               <Printer className="w-3.5 h-3.5" />
               Generate Branded PDF
-            </button>
+            </button>)}
 
             <button
               onClick={handleDownloadHTMLClick}

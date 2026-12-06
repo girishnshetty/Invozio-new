@@ -1,3 +1,4 @@
+import { csvCell } from '../shared/csv';
 import express from 'express';
 import { logEvent } from './productionHttp';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -11,7 +12,7 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
-    service: 'Designing Space Invoice Engine',
+    service: 'Invozio',
     timestamp: new Date().toISOString(),
   });
 });
@@ -41,18 +42,18 @@ app.post('/api/export/gst-csv', (req, res) => {
     ];
 
     const rows = invoices.map((inv: any) => [
-      `"${inv.invoiceNo || ''}"`,
-      `"${inv.invoiceDate || ''}"`,
-      `"${(inv.customerDetails?.customerName || '').replace(/"/g, '""')}"`,
-      `"${inv.customerDetails?.gstin || 'URP'}"`,
-      `"${inv.placeOfSupply || ''}"`,
+      csvCell(inv.invoiceNo || ''),
+      csvCell(inv.invoiceDate || ''),
+      csvCell(inv.customerDetails?.customerName),
+      csvCell(inv.customerDetails?.gstin || 'URP'),
+      csvCell(inv.placeOfSupply || ''),
       (inv.subtotal || 0).toFixed(2),
       (inv.cgstTotal || 0).toFixed(2),
       (inv.sgstTotal || 0).toFixed(2),
       (inv.igstTotal || 0).toFixed(2),
       (inv.roundOff || 0).toFixed(2),
       (inv.grandTotal || 0).toFixed(2),
-      `"${inv.status || 'Pending'}"`,
+      csvCell(inv.status || 'Pending'),
     ]);
 
     const csvContent = [
@@ -63,7 +64,7 @@ app.post('/api/export/gst-csv', (req, res) => {
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename=GST_Report_Designing_Space.csv',
+      'attachment; filename=GST_Report_Invozio.csv',
     );
     return res.status(200).send(csvContent);
   } catch (err: any) {
@@ -96,15 +97,15 @@ app.post('/api/export/invoices-csv', (req, res) => {
     ];
 
     const rows = invoices.map((inv: any) => [
-      `"${inv.invoiceNo || ''}"`,
-      `"${inv.poNumber || ''}"`,
-      `"${inv.invoiceDate || ''}"`,
-      `"${inv.dueDate || ''}"`,
-      `"${(inv.customerDetails?.customerName || '').replace(/"/g, '""')}"`,
+      csvCell(inv.invoiceNo || ''),
+      csvCell(inv.poNumber || ''),
+      csvCell(inv.invoiceDate || ''),
+      csvCell(inv.dueDate || ''),
+      csvCell(inv.customerDetails?.customerName),
       (inv.grandTotal || 0).toFixed(2),
-      `"${inv.status || 'Pending'}"`,
-      `"${inv.paymentMode || 'N/A'}"`,
-      `"${inv.transactionRef || 'N/A'}"`,
+      csvCell(inv.status || 'Pending'),
+      csvCell(inv.paymentMode || 'N/A'),
+      csvCell(inv.transactionRef || 'N/A'),
     ]);
 
     const csvContent = [
@@ -115,7 +116,7 @@ app.post('/api/export/invoices-csv', (req, res) => {
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename=Invoice_Log_Designing_Space.csv',
+      'attachment; filename=Invoice_Log_Invozio.csv',
     );
     return res.status(200).send(csvContent);
   } catch (err: any) {
@@ -130,7 +131,7 @@ app.post('/api/parse-purchase-invoice', async (req, res) => {
   const user = (req as any).user;
   if (!user)
     return res.status(401).json({ error: 'Sign in to scan an invoice.' });
-  if (user.role === 'viewer')
+  if (!['org_admin','super_admin','manager','staff'].includes(user.role))
     return res.status(403).json({ error: 'Editor access is required.' });
   if (user.demo)
     return res.status(409).json({
